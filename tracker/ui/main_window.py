@@ -54,6 +54,7 @@ class MainWindow(QMainWindow):
         self._selected_path: Optional[str] = None
         self._selected_is_dir = False
         self._quitting = False
+        self._flushed_on_exit = False
         self._shown_tray_notice = False
         self._app_icon: Optional[QIcon] = None
 
@@ -76,6 +77,11 @@ class MainWindow(QMainWindow):
 
         # Connect engine logs to UI activity pane
         self.engine.on_log = self.append_log
+        # R10: surface any config/state load warning once the UI log is connected
+        if self.engine.store.load_warning:
+            self.append_log("warn", self.engine.store.load_warning)
+        if self.engine.paused:
+            self._sync_paused_ui()
         self.append_log("info", "TrackBear Watcher ready. Add a folder and check files to start tracking.")
 
         # 2-second lightweight tick for save detection + auto-flush countdown
@@ -304,8 +310,7 @@ class MainWindow(QMainWindow):
         self.engine.tick()
         self._refresh_status_bar()
 
-    def _toggle_pause(self) -> None:
-        self.engine.set_paused(not self.engine.paused)
+    def _sync_paused_ui(self) -> None:
         if self.engine.paused:
             self.status_badge.setText("● Paused")
             self.status_badge.setObjectName("StatusPaused")
@@ -321,6 +326,10 @@ class MainWindow(QMainWindow):
         self.status_badge.style().unpolish(self.status_badge)
         self.status_badge.style().polish(self.status_badge)
         self._update_tray_tooltip()
+
+    def _toggle_pause(self) -> None:
+        self.engine.set_paused(not self.engine.paused)
+        self._sync_paused_ui()
         self.rebuild_tree()
 
     def _manual_flush(self) -> None:
@@ -674,10 +683,14 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def _flush_once_on_exit(self) -> None:
+        if not self._flushed_on_exit and self.engine.config.auto_flush_on_exit:
+            self._flushed_on_exit = True
+            self.engine.flush_all(check_first=True)
+
     def _quit_app(self) -> None:
         self._quitting = True
-        if self.engine.config.auto_flush_on_exit:
-            self.engine.flush_all(check_first=True)
+        self._flush_once_on_exit()
         if self._tray is not None:
             self._tray.hide()
         app = QApplication.instance()
@@ -703,8 +716,7 @@ class MainWindow(QMainWindow):
                 )
             return
 
-        if self.engine.config.auto_flush_on_exit:
-            self.engine.flush_all(check_first=True)
+        self._flush_once_on_exit()
         if self._tray is not None:
             self._tray.hide()
         event.accept()

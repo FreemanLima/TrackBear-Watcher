@@ -113,6 +113,7 @@ class AppConfig:
     ignore_patterns: List[str] = field(default_factory=lambda: list(DEFAULT_IGNORE_PATTERNS))
     root_folders: List[str] = field(default_factory=list)
     tracked_folders: List[str] = field(default_factory=list)
+    excluded_folders: List[str] = field(default_factory=list)
     excluded_files: List[str] = field(default_factory=list)
     tracked_files: List[str] = field(default_factory=list)
     path_rules: Dict[str, dict] = field(default_factory=dict)
@@ -146,6 +147,7 @@ class AppConfig:
         cfg.ignore_patterns = _as_str_list(data.get("ignore_patterns"), DEFAULT_IGNORE_PATTERNS)
         cfg.root_folders = _as_str_list(data.get("root_folders"), [])
         cfg.tracked_folders = _as_str_list(data.get("tracked_folders"), [])
+        cfg.excluded_folders = _as_str_list(data.get("excluded_folders"), [])
         cfg.excluded_files = _as_str_list(data.get("excluded_files"), [])
         cfg.tracked_files = _as_str_list(data.get("tracked_files"), [])
 
@@ -213,10 +215,13 @@ class AppConfig:
 def _empty_state() -> dict:
     return {
         "counter_version": 0,
+        "paused": False,
         "baselines": {},
         "file_meta": {},
+        "needs_rebaseline": [],
         "last_log_ts": {},
         "last_save_ts": {},
+        "time_remainder_sec": {},
         "pending_entries": [],
         "inflight": [],
     }
@@ -271,14 +276,19 @@ class ConfigStore:
                 raise ValueError("state.json must contain a JSON object")
             out = _empty_state()
             out["counter_version"] = _as_int(data.get("counter_version"), 0)
+            out["paused"] = bool(data.get("paused", False))
             if isinstance(data.get("baselines"), dict):
                 out["baselines"] = data["baselines"]
             if isinstance(data.get("file_meta"), dict):
                 out["file_meta"] = data["file_meta"]
+            if isinstance(data.get("needs_rebaseline"), list):
+                out["needs_rebaseline"] = [str(p) for p in data["needs_rebaseline"]]
             if isinstance(data.get("last_log_ts"), dict):
                 out["last_log_ts"] = data["last_log_ts"]
             if isinstance(data.get("last_save_ts"), dict):
                 out["last_save_ts"] = data["last_save_ts"]
+            if isinstance(data.get("time_remainder_sec"), dict):
+                out["time_remainder_sec"] = data["time_remainder_sec"]
             if isinstance(data.get("pending_entries"), list):
                 out["pending_entries"] = data["pending_entries"]
             if isinstance(data.get("inflight"), list):

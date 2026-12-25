@@ -19,11 +19,13 @@ class TrackBearAPIError(RuntimeError):
         *,
         status_code: Optional[int] = None,
         is_read_timeout: bool = False,
+        is_ambiguous: bool = False,
         retry_after: Optional[float] = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.is_read_timeout = is_read_timeout
+        self.is_ambiguous = is_ambiguous or is_read_timeout
         self.retry_after = retry_after
         self.is_permanent = status_code in (400, 401, 403)
 
@@ -68,13 +70,24 @@ class TrackBearClient:
                 params=params,
                 timeout=self.timeout,
             )
+        except requests.ConnectTimeout as exc:
+            # Connection never opened, so safe to retry without GET /tally verification (R4)
+            raise TrackBearAPIError(
+                f"Connection timeout reaching TrackBear: {exc}",
+                is_ambiguous=False,
+            ) from exc
         except requests.ReadTimeout as exc:
             raise TrackBearAPIError(
                 f"Read timeout waiting for TrackBear: {exc}",
                 is_read_timeout=True,
+                is_ambiguous=True,
             ) from exc
         except requests.RequestException as exc:
-            raise TrackBearAPIError(f"Network error: {exc}") from exc
+            # Dropped connection / reset after sending request may have succeeded server-side (R4)
+            raise TrackBearAPIError(
+                f"Network error: {exc}",
+                is_ambiguous=True,
+            ) from exc
 
         if resp.status_code == 401:
             raise TrackBearAPIError(
@@ -101,9 +114,12 @@ class TrackBearClient:
             )
         if not resp.ok:
             detail = resp.text[:300].strip()
+            # 5xx errors may still have persisted the tally server-side (R4)
+            is_ambiguous = resp.status_code >= 500
             raise TrackBearAPIError(
                 f"TrackBear API error ({resp.status_code}): {detail}",
                 status_code=resp.status_code,
+                is_ambiguous=is_ambiguous,
             )
 
         if not resp.content:

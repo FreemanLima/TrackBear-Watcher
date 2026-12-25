@@ -30,7 +30,7 @@ class PendingEntry:
 
 @dataclass
 class InflightTally:
-    """A tally persisted before POST so read timeouts or crashes never double-send (H3)."""
+    """A tally persisted before POST so ambiguous failures never double-send (H3, R4, R6)."""
 
     send_id: str
     work_id: int
@@ -40,6 +40,7 @@ class InflightTally:
     note: str
     tags: List[str] = field(default_factory=list)
     needs_verify: bool = False
+    sources: List[dict] = field(default_factory=list)
 
 
 class TrackerEngine:
@@ -71,6 +72,8 @@ class TrackerEngine:
         self._inflight: List[InflightTally] = []
         self._last_log_ts: Dict[str, float] = {}
         self._last_save_ts: Dict[str, float] = {}
+        self._time_remainder_sec: Dict[str, float] = {}
+        self._needs_rebaseline: Set[str] = set()
         self._retry_after_ts: Dict[str, float] = {}
         self._retry_backoff_sec: Dict[str, float] = {}
         self._permanent_error_keys: Set[str] = set()
@@ -80,10 +83,10 @@ class TrackerEngine:
         if self.store.load_warning:
             self._emit("warn", self.store.load_warning)
 
-        # Auto-rebaseline when counter logic changes across app updates (H7)
+        # Auto-rebaseline when counter logic changes across app updates without deleting pending words (H7, R7)
         if self.state.get("counter_version", 0) != COUNTER_VERSION:
             if self.config.tracked_files:
-                self.rebaseline_all(silent=True)
+                self.rebaseline_all(silent=True, clear_pending=False)
                 self._emit("info", "Updated word-counter rules and re-baselined tracked files cleanly.")
             else:
                 self.state["counter_version"] = COUNTER_VERSION
@@ -121,6 +124,13 @@ class TrackerEngine:
             return None
 
     def _restore_runtime_state(self) -> None:
+        self.paused = bool(self.state.get("paused", False))
+        self._needs_rebaseline = {self._norm_key(p) for p in self.state.get("needs_rebaseline", [])}
+        for k, v in self.state.get("time_remainder_sec", {}).items():
+            try:
+                self._time_remainder_sec[str(k)] = float(v)
+            except (TypeError, ValueError):
+                pass
         for k, v in self.state.get("last_log_ts", {}).items():
             try:
                 self._last_log_ts[str(k)] = float(v)
@@ -165,6 +175,7 @@ class TrackerEngine:
                         tags=[str(t) for t in raw.get("tags", [])],
                         # Any inflight tally loaded after a restart must be checked via GET /tally first (H3)
                         needs_verify=True,
+                        sources=[s for s in raw.get("sources", []) if isinstance(s, dict)],
                     )
                 )
             except (KeyError, TypeError, ValueError):
@@ -172,6 +183,9 @@ class TrackerEngine:
 
     def _persist_state(self) -> bool:
         self.state["counter_version"] = COUNTER_VERSION
+        self.state["paused"] = self.paused
+        self.state["needs_rebaseline"] = sorted(self._needs_rebaseline)
+        self.state["time_remainder_sec"] = dict(self._time_remainder_sec)
         self.state["last_log_ts"] = dict(self._last_log_ts)
         self.state["last_save_ts"] = dict(self._last_save_ts)
         self.state["pending_entries"] = [
@@ -189,6 +203,7 @@ class TrackerEngine:
                 "note": t.note,
                 "tags": list(t.tags),
                 "needs_verify": t.needs_verify,
+                "sources": list(t.sources),
             }
             for t in self._inflight
         ]
@@ -269,7 +284,26 @@ class TrackerEngine:
     def _remove_pending_for_file(self, key: str) -> int:
         before = len(self._pending)
         self._pending = [e for e in self._pending if self._norm_key(e.file) != key]
-        return before - len(self._pending)
+        removed = before - len(self._pending)
+
+        # R6: also strip unsent source entries for this file from any inflight tallies
+        updated_inflight: List[InflightTally] = []
+        for tally in self._inflight:
+            if not tally.sources:
+                updated_inflight.append(tally)
+                continue
+            kept_sources = [s for s in tally.sources if self._norm_key(str(s.get("file", ""))) != key]
+            if len(kept_sources) == len(tally.sources):
+                updated_inflight.append(tally)
+                continue
+            removed += len(tally.sources) - len(kept_sources)
+            new_count = sum(int(s.get("count", 0)) for s in kept_sources)
+            if new_count != 0 and kept_sources:
+                tally.sources = kept_sources
+                tally.count = new_count
+                updated_inflight.append(tally)
+        self._inflight = updated_inflight
+        return removed
 
     def set_file_tracked(self, path: str, tracked: bool, *, baseline_now: bool = True) -> None:
         norm = self._norm(path)
@@ -298,8 +332,16 @@ class TrackerEngine:
         self.save_config()
         self._persist_state()
 
+    def _is_in_excluded_folder(self, path_key: str) -> bool:
+        for ex in self.config.excluded_folders:
+            ex_key = self._norm_key(ex)
+            prefix = ex_key.rstrip(os.sep) + os.sep
+            if path_key == ex_key or path_key.startswith(prefix):
+                return True
+        return False
+
     def set_folder_tracked(self, folder_path: str, tracked: bool, child_files: List[str]) -> None:
-        """Mark a folder as tracked/untracked so newly created files inside it are auto-discovered (M1)."""
+        """Mark a folder as tracked/untracked so newly created files inside it are auto-discovered (M1, R1)."""
         norm_dir = self._norm(folder_path)
         dir_key = self._norm_key(norm_dir)
         prefix = dir_key.rstrip(os.sep) + os.sep
@@ -308,6 +350,10 @@ class TrackerEngine:
             if dir_key not in {self._norm_key(d) for d in self.config.tracked_folders}:
                 self.config.tracked_folders.append(norm_dir)
             # Clear explicit exclusions under this folder
+            self.config.excluded_folders = [
+                d for d in self.config.excluded_folders
+                if not (self._norm_key(d) == dir_key or self._norm_key(d).startswith(prefix))
+            ]
             self.config.excluded_files = [
                 p for p in self.config.excluded_files
                 if not (self._norm_key(p) == dir_key or self._norm_key(p).startswith(prefix))
@@ -317,6 +363,9 @@ class TrackerEngine:
                 d for d in self.config.tracked_folders
                 if not (self._norm_key(d) == dir_key or self._norm_key(d).startswith(prefix))
             ]
+            # R1: remember unticked subfolders so parent folder discovery never re-ticks them
+            if dir_key not in {self._norm_key(d) for d in self.config.excluded_folders}:
+                self.config.excluded_folders.append(norm_dir)
             self.config.excluded_files = [
                 p for p in self.config.excluded_files
                 if not (self._norm_key(p) == dir_key or self._norm_key(p).startswith(prefix))
@@ -325,7 +374,7 @@ class TrackerEngine:
         self.set_files_tracked_bulk(child_files, tracked)
 
     def discover_new_files(self) -> int:
-        """Scan ticked folders for newly created files not explicitly excluded (M1)."""
+        """Scan ticked folders for newly created files not in excluded folders/files (M1, R1)."""
         if not self.config.tracked_folders:
             return 0
         tracked_keys = self.tracked_file_set()
@@ -336,7 +385,7 @@ class TrackerEngine:
             for fpath in self.scan_folder(folder):
                 norm = self._norm(str(fpath))
                 key = self._norm_key(norm)
-                if key in tracked_keys or key in excluded_keys:
+                if key in tracked_keys or key in excluded_keys or self._is_in_excluded_folder(key):
                     continue
                 self.config.tracked_files.append(norm)
                 tracked_keys.add(key)
@@ -415,6 +464,10 @@ class TrackerEngine:
             d for d in self.config.tracked_folders
             if not (self._norm_key(d) == root_key or self._norm_key(d).startswith(prefix))
         ]
+        self.config.excluded_folders = [
+            d for d in self.config.excluded_folders
+            if not (self._norm_key(d) == root_key or self._norm_key(d).startswith(prefix))
+        ]
         self.config.excluded_files = [
             p for p in self.config.excluded_files
             if not (self._norm_key(p) == root_key or self._norm_key(p).startswith(prefix))
@@ -445,21 +498,28 @@ class TrackerEngine:
             self._emit("info", f"Re-baselined {Path(norm).name} ({metrics.get('word', 0)} words){extra}.")
         return metrics
 
-    def rebaseline_all(self, *, silent: bool = False) -> int:
-        """Re-baseline every tracked file in one state write (H7, L6)."""
+    def rebaseline_all(self, *, silent: bool = False, clear_pending: bool = False) -> int:
+        """Re-baseline every tracked file in one state write.
+
+        By default keeps pending counts intact and marks unreadable files so their next
+        successful read only resets their baseline instead of logging a false delta (H7, R7, L6).
+        """
         count = 0
         for path in list(self.config.tracked_files):
             norm = self._norm(path)
             key = self._norm_key(norm)
             metrics = self._measure_file(norm)
             if metrics is None:
+                self._needs_rebaseline.add(key)
                 continue
             self.state["baselines"][key] = metrics
+            self._needs_rebaseline.discard(key)
             st = self._file_stat(norm)
             if st is not None:
                 self.state["file_meta"][key] = {"mtime": st[0], "size": st[1]}
             self._unsettled.pop(key, None)
-            self._remove_pending_for_file(key)
+            if clear_pending:
+                self._remove_pending_for_file(key)
             count += 1
         self.state["counter_version"] = COUNTER_VERSION
         self._persist_state()
@@ -468,12 +528,13 @@ class TrackerEngine:
         return count
 
     def set_paused(self, paused: bool) -> None:
-        """Toggle pause state. On resume, re-baseline files edited during pause so pastes aren't logged (H2)."""
+        """Toggle pause state and persist it (R11). On resume, re-baseline edited files (H2)."""
         if self.paused == paused:
             return
         self.paused = paused
         if paused:
             self._unsettled.clear()
+            self._persist_state()
             self._emit("info", "Tracking paused.")
             return
 
@@ -484,6 +545,7 @@ class TrackerEngine:
             key = self._norm_key(norm)
             st = self._file_stat(norm)
             if st is None:
+                self._needs_rebaseline.add(key)
                 continue
             prev = self.state["file_meta"].get(key)
             if prev is None or prev.get("mtime") != st[0] or prev.get("size") != st[1]:
@@ -491,9 +553,12 @@ class TrackerEngine:
                 if metrics is not None:
                     self.state["baselines"][key] = metrics
                     self.state["file_meta"][key] = {"mtime": st[0], "size": st[1]}
+                    self._needs_rebaseline.discard(key)
                     rebaselined += 1
+                else:
+                    self._needs_rebaseline.add(key)
+        self._persist_state()
         if rebaselined:
-            self._persist_state()
             self._emit("info", f"Tracking resumed ({rebaselined} file(s) changed while paused were re-baselined).")
         else:
             self._emit("info", "Tracking resumed.")
@@ -577,8 +642,9 @@ class TrackerEngine:
             self.state["file_meta"][key] = {"mtime": st[0], "size": st[1]}
 
         prev_metrics = self.state["baselines"].get(key)
-        if prev_metrics is None:
+        if prev_metrics is None or key in self._needs_rebaseline:
             self.state["baselines"][key] = new_metrics
+            self._needs_rebaseline.discard(key)
             self._persist_state()
             self._emit("info", f"Set initial baseline for {Path(norm).name} ({new_metrics.get('word', 0)} words).")
             return False
@@ -594,19 +660,20 @@ class TrackerEngine:
             if delta != 0:
                 deltas[measure] = delta
 
-        # H5: accumulate active writing time incrementally on each save
+        # H5 & R3: accumulate active writing time in seconds and carry sub-minute remainders
         rule = self.config.get_rule_for_path(norm)
         bkey = self._bucket_key(rule.work_id)
         if "time" in self.config.enabled_measures:
             prev_save = self._last_save_ts.get(bkey)
             if prev_save is None:
                 add_min = 1
+                self._time_remainder_sec[bkey] = 0.0
             else:
-                elapsed_min = int((now - prev_save) // 60)
-                if elapsed_min > 0:
-                    add_min = min(elapsed_min, max(1, self.config.interval_minutes))
-                else:
-                    add_min = 0
+                elapsed_sec = max(0.0, now - prev_save)
+                capped_sec = min(elapsed_sec, max(60.0, self.config.interval_minutes * 60.0))
+                total_sec = self._time_remainder_sec.get(bkey, 0.0) + capped_sec
+                add_min = int(total_sec // 60)
+                self._time_remainder_sec[bkey] = total_sec % 60
             self._last_save_ts[bkey] = now
             if add_min > 0:
                 deltas["time"] = add_min
@@ -629,9 +696,15 @@ class TrackerEngine:
         interval_sec = max(60, self.config.interval_minutes * 60)
         last_ts = self._last_log_ts.get(bkey)
         retry_at = self._retry_after_ts.get(bkey, 0.0)
+        inflight_blocked = (
+            "inflight" in self._permanent_error_keys
+            or now < self._retry_after_ts.get("inflight", 0.0)
+        )
 
+        # R2: never promote pending entries while a retry delay or permanent block is active
         if (
-            bkey not in self._permanent_error_keys
+            not inflight_blocked
+            and bkey not in self._permanent_error_keys
             and now >= retry_at
             and (last_ts is None or (now - last_ts) >= interval_sec)
         ):
@@ -702,7 +775,7 @@ class TrackerEngine:
         return f"Auto-logged by TrackBear Watcher {SEND_ID_PREFIX}{send_id}]"
 
     def _drain_inflight(self) -> bool:
-        """Attempt to send or verify previously persisted inflight tallies (H3)."""
+        """Attempt to send or verify previously persisted inflight tallies (H3, R2, R4, R6)."""
         if not self._inflight:
             return False
         if not self.config.api_token.strip():
@@ -714,8 +787,9 @@ class TrackerEngine:
         now = self.clock()
         sent_any = False
         remaining: List[InflightTally] = []
+        failed_err: Optional[TrackBearAPIError] = None
 
-        for tally in self._inflight:
+        for idx, tally in enumerate(self._inflight):
             marker = f"{SEND_ID_PREFIX}{tally.send_id}]"
             if tally.needs_verify:
                 try:
@@ -724,10 +798,20 @@ class TrackerEngine:
                         self._emit("info", f"Verified tally {marker} already recorded on TrackBear.")
                         sent_any = True
                         continue
+                    # Confirmed never arrived: return source entries to pending if we have them (R6)
+                    if tally.sources:
+                        for src in tally.sources:
+                            self._add_pending(
+                                str(src["file"]),
+                                str(src.get("date") or tally.date),
+                                str(src.get("measure") or tally.measure),
+                                int(src.get("count", 0)),
+                            )
+                        continue
                 except TrackBearAPIError as exc:
-                    self._handle_send_error("inflight", exc, now)
-                    remaining.append(tally)
-                    continue
+                    failed_err = exc
+                    remaining.extend(self._inflight[idx:])
+                    break
 
             try:
                 client.create_tally(
@@ -743,13 +827,20 @@ class TrackerEngine:
                 self._last_log_ts[self._bucket_key(tally.work_id)] = now
                 self._emit("sync", f"Logged {tally.count:+d} {tally.measure} to project #{tally.work_id} ({tally.date})")
             except TrackBearAPIError as exc:
-                if exc.is_read_timeout:
+                # R4: any ambiguous error (dropped connection, read timeout, 5xx) must verify before retrying
+                if exc.is_ambiguous:
                     tally.needs_verify = True
-                self._handle_send_error("inflight", exc, now)
-                remaining.append(tally)
+                failed_err = exc
+                remaining.extend(self._inflight[idx:])
+                # R2: stop at the first failure so we don't hammer TrackBear
+                break
 
         self._inflight = remaining
-        if not remaining:
+        if failed_err is not None:
+            # R2: increase retry backoff once per drain attempt
+            self._handle_send_error("inflight", failed_err, now)
+        elif not remaining:
+            self._permanent_error_keys.discard("inflight")
             self._retry_backoff_sec.pop("inflight", None)
             self._retry_after_ts.pop("inflight", None)
         self._persist_state()
@@ -773,7 +864,16 @@ class TrackerEngine:
         """Promote pending entries for a project into persisted inflight tallies and send them."""
         if force:
             self._permanent_error_keys.discard(bkey)
+            self._permanent_error_keys.discard("inflight")
             self._retry_after_ts.pop(bkey, None)
+            self._retry_after_ts.pop("inflight", None)
+        else:
+            now = self.clock()
+            if (
+                "inflight" in self._permanent_error_keys
+                or now < self._retry_after_ts.get("inflight", 0.0)
+            ):
+                return False
 
         grouped = self._group_pending_by_work()
         group = grouped.get(bkey)
@@ -797,16 +897,20 @@ class TrackerEngine:
             return False
         self._clear_warning("no_token")
 
-        # Aggregate by (date, measure) preserving exact save dates (M5)
+        # Aggregate by (date, measure) preserving exact save dates & source entries (M5, R6)
         agg: Dict[Tuple[str, str], int] = {}
         files_map: Dict[Tuple[str, str], Set[str]] = {}
         tags_map: Dict[Tuple[str, str], Set[str]] = {}
+        sources_map: Dict[Tuple[str, str], List[dict]] = {}
         for entry in entries:
             dm = (entry.date, entry.measure)
             agg[dm] = agg.get(dm, 0) + entry.count
             files_map.setdefault(dm, set()).add(Path(entry.file).name)
             rule = self.config.get_rule_for_path(entry.file)
             tags_map.setdefault(dm, set()).update(rule.tags)
+            sources_map.setdefault(dm, []).append(
+                {"file": entry.file, "date": entry.date, "measure": entry.measure, "count": entry.count}
+            )
 
         # Move promoted entries from pending -> inflight and persist BEFORE sending (H3)
         promoted_ids = {id(e) for e in entries}
@@ -827,6 +931,7 @@ class TrackerEngine:
                     note=note,
                     tags=sorted(tags_map[(tally_date, measure)]),
                     needs_verify=False,
+                    sources=sources_map[(tally_date, measure)],
                 )
             )
 

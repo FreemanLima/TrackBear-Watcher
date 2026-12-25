@@ -98,3 +98,12 @@ def test_plain_text_counts_words_and_lines():
     assert metrics["line"] == 2
     assert metrics["chapter"] == 0
     assert metrics["scene"] == 0
+
+
+def test_r12_latex_linebreak_math_and_markdown_two_prices():
+    # LaTeX: \\$x$ should keep the linebreak spacing cleanly
+    assert count_text_metrics(r"alpha beta\\$x$ gamma delta epsilon", ".tex")["word"] == 5
+    # Markdown: two prices on one line must NOT swallow the words between them
+    md = "The coffee costs $5 and the sandwich costs $10 today."
+    assert count_text_metrics(md, ".md")["word"] == 10
+

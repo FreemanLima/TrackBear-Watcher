@@ -306,3 +306,168 @@ def test_m1_new_files_in_tracked_folder_are_auto_discovered(tmp_path: Path):
     assert engine.get_baseline(str(new_ch))["word"] == 0
     assert not engine.is_file_tracked(str(ignored))
 
+
+def test_r1_unticked_subfolder_stays_unticked_after_discovery(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+
+    root = tmp_path / "thesis"
+    sub = root / "references"
+    sub.mkdir(parents=True)
+    main_tex = root / "main.tex"
+    main_tex.write_text("Main chapter.", encoding="utf-8")
+    ref_md = sub / "pasted.md"
+    ref_md.write_text("Pasted reference " * 20, encoding="utf-8")
+
+    engine.config.root_folders.append(str(root))
+    engine.set_folder_tracked(str(root), True, [str(main_tex), str(ref_md)])
+    engine.set_folder_tracked(str(sub), False, [str(ref_md)])
+
+    # Even if a brand-new file is added to the unticked subfolder, it must stay ignored
+    another = sub / "another.md"
+    another.write_text("More pasted words " * 20, encoding="utf-8")
+    assert engine.discover_new_files() == 0
+    assert not engine.is_file_tracked(str(ref_md))
+    assert not engine.is_file_tracked(str(another))
+
+
+def test_r2_failed_sends_do_not_multiply_on_repeated_saves(tmp_path: Path):
+    now = [1000.0]
+    attempts = [0]
+    client = FakeClient()
+
+    def always_fail(**kwargs):
+        attempts[0] += 1
+        raise TrackBearAPIError("Service unavailable", status_code=503, is_ambiguous=True)
+
+    client.create_tally = always_fail
+    engine = _make_engine(tmp_path, now, client)
+
+    doc = tmp_path / "draft.md"
+    doc.write_text("Start.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    # 10 saves over 20 seconds while sends fail should make only ONE request
+    for i in range(1, 11):
+        now[0] = 1000.0 + i * 2
+        doc.write_text("Start " + ("word " * i), encoding="utf-8")
+        engine.handle_file_saved(str(doc))
+
+    assert attempts[0] == 1
+
+
+def test_r3_sub_minute_saves_accumulate_seconds_accurately(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+    engine.config.enabled_measures = ["time"]
+    engine.save_config()
+
+    doc = tmp_path / "fast.md"
+    doc.write_text("Start.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    # 1 hour of saves every 30 seconds -> ~60 minutes total (1 initial + 60 elapsed)
+    for i in range(120):
+        now[0] = 1000.0 + i * 30
+        doc.write_text(f"Start {i}.", encoding="utf-8")
+        engine.handle_file_saved(str(doc))
+
+    engine.flush_all()
+    total_min = sum(c["count"] for c in client.calls if c["measure"] == "time")
+    assert 59 <= total_min <= 62
+
+
+def test_r4_dropped_connection_and_502_verify_before_retry(tmp_path: Path):
+    for label, err in [
+        ("dropped", TrackBearAPIError("Connection reset", is_ambiguous=True)),
+        ("502", TrackBearAPIError("Bad Gateway", status_code=502, is_ambiguous=True)),
+    ]:
+        sub = tmp_path / label
+        sub.mkdir()
+        now = [1000.0]
+        client = FakeClient()
+        engine = _make_engine(sub, now, client)
+        doc = sub / "chapter.tex"
+        doc.write_text("One two.", encoding="utf-8")
+        engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+        def fail_after_accept(**kwargs):
+            client.calls.append(kwargs)
+            client.existing_tallies.append({"note": kwargs["note"]})
+            raise err
+
+        client.create_tally = fail_after_accept
+        doc.write_text("One two three four five.", encoding="utf-8")
+        engine.handle_file_saved(str(doc))
+        assert len(client.calls) == 1
+
+        now[0] = 1200.0
+        engine.tick()
+        assert len(client.calls) == 1
+        assert engine.get_pending_summary()[0] == {}
+
+
+def test_r6_rebaseline_after_failed_send_removes_those_words(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    client.next_error = TrackBearAPIError("Temp error", status_code=503, is_ambiguous=True)
+    engine = _make_engine(tmp_path, now, client)
+
+    doc = tmp_path / "pasted.tex"
+    doc.write_text("Start.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    doc.write_text("Start " + ("pasted " * 50), encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+    assert engine.get_pending_summary()[0] == {"word": 50}
+
+    # Re-baseline clears those unsent words even though they were promoted to inflight
+    engine.rebaseline_file(str(doc))
+    assert engine.get_pending_summary()[0] == {}
+
+
+def test_r7_rebaseline_all_keeps_pending_and_marks_unreadable(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+
+    doc = tmp_path / "ch1.tex"
+    doc.write_text("Alpha beta.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    # First save sends immediately so next save queues as pending
+    doc.write_text("Alpha beta gamma.", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+
+    now[0] = 1100.0
+    doc.write_text("Alpha beta gamma delta epsilon.", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+    assert engine.get_pending_summary()[0] == {"word": 2}
+
+    # Re-baseline all with default clear_pending=False preserves those 2 pending words
+    with patch("tracker.engine.count_file_metrics", return_value=None):
+        engine.rebaseline_all(silent=True)
+
+    assert engine.get_pending_summary()[0] == {"word": 2}
+    # Next readable save on the previously-offline file only resets its baseline (no false delta)
+    doc.write_text("Alpha beta gamma delta epsilon zeta eta.", encoding="utf-8")
+    assert engine.handle_file_saved(str(doc)) is False
+
+
+def test_r11_paused_state_persists_across_restart(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine1 = _make_engine(tmp_path, now, client)
+    engine1.set_paused(True)
+    assert engine1.paused is True
+
+    engine2 = TrackerEngine(
+        store=ConfigStore(directory=tmp_path / "appdata"),
+        client_factory=lambda _cfg: client,
+        clock=lambda: now[0],
+    )
+    assert engine2.paused is True
+
+

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, Optional
 
 # Bump whenever counting logic changes so existing baselines auto-rebaseline cleanly (H7).
-COUNTER_VERSION = 2
+COUNTER_VERSION = 3
 
 # Word token matching letters/digits including Unicode accented characters
 WORD_RE = re.compile(r"\b[\w'-]+\b", re.UNICODE)
@@ -18,7 +18,8 @@ MD_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 MD_OBSIDIAN_COMMENT_RE = re.compile(r"%%.*?%%", re.DOTALL)
 MD_CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 MD_DISPLAY_MATH_RE = re.compile(r"\$\$.*?\$\$", re.DOTALL)
-MD_INLINE_MATH_RE = re.compile(r"(?<!\\)\$(?:\\.|[^$\\\n])+\$")
+# R12: no space just inside the $ signs and no digit after closing $ (avoids eating two prices on one line)
+MD_INLINE_MATH_RE = re.compile(r"(?<![\\$])\$(?![\s$])(?:\\.|[^$\\\n])*?(?<!\s)\$(?!\d)")
 MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
 MD_OBSIDIAN_EMBED_RE = re.compile(r"!\[\[[^\]]*\]\]")
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
@@ -39,8 +40,10 @@ TEX_MATH_ENV_RE = re.compile(
     re.DOTALL,
 )
 TEX_DISPLAY_MATH_RE = re.compile(r"\\\[.*?\\\]|\$\$.*?\$\$", re.DOTALL)
-# Ignore escaped \$ so a currency amount never hides an entire chapter (H8)
-TEX_INLINE_MATH_RE = re.compile(r"(?<!\\)\$(?:\\.|[^$\\])+\$|\\\(.*?\\\)", re.DOTALL)
+# Ignore escaped \$ and preserve \\ before $ so \\$x$ never eats the linebreak (H8, R12)
+TEX_INLINE_MATH_RE = re.compile(
+    r"(?<!\\)((?:\\\\)*)(?:\$(?:\\.|[^$\\])+\$|\\\(.*?\\\))", re.DOTALL
+)
 TEX_HREF_RE = re.compile(r"\\href\{[^}]*\}\{([^}]*)\}")
 TEX_CITE_RE = re.compile(r"\\[a-zA-Z]*cite[a-zA-Z]*\*?(?:\[[^\]]*\])*(?:\{[^}]*\})+")
 TEX_IGNORE_CMD_WITH_ARG_RE = re.compile(
@@ -99,7 +102,7 @@ def _strip_tex(text: str, strip_commands: bool = True, strip_math: bool = True) 
     if strip_math:
         cleaned = TEX_MATH_ENV_RE.sub(" ", cleaned)
         cleaned = TEX_DISPLAY_MATH_RE.sub(" ", cleaned)
-        cleaned = TEX_INLINE_MATH_RE.sub(" ", cleaned)
+        cleaned = TEX_INLINE_MATH_RE.sub(r"\1 ", cleaned)
 
     if strip_commands:
         cleaned = TEX_HREF_RE.sub(r"\1", cleaned)
