@@ -1,9 +1,10 @@
-"""Optional manual quick-log dialog for any TrackBear measure."""
+"""Optional manual quick-log dialog for any TrackBear measure (non-blocking, T1)."""
 
 from __future__ import annotations
 
 from datetime import date
 
+from PySide6.QtCore import QObject, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -21,10 +22,32 @@ from tracker.engine import TrackerEngine
 from tracker.trackbear_api import TrackBearAPIError
 
 
+class _QuickLogWorker(QObject):
+    finished = Signal(bool, str, bool)
+
+    def __init__(self, client_factory, config, payload: dict) -> None:
+        super().__init__()
+        self._client_factory = client_factory
+        self._config = config
+        self._payload = payload
+
+    def run(self) -> None:
+        try:
+            client = self._client_factory(self._config)
+            client.create_tally(**self._payload)
+            self.finished.emit(True, "", False)
+        except TrackBearAPIError as exc:
+            self.finished.emit(False, str(exc), exc.is_ambiguous)
+        except Exception as exc:
+            self.finished.emit(False, f"Unexpected error: {exc}", True)
+
+
 class QuickLogDialog(QDialog):
     def __init__(self, engine: TrackerEngine, parent=None) -> None:
         super().__init__(parent)
         self.engine = engine
+        self._thread: QThread | None = None
+        self._worker: _QuickLogWorker | None = None
         self.setWindowTitle("Quick Log to TrackBear")
         self.setMinimumWidth(380)
 
@@ -49,7 +72,7 @@ class QuickLogDialog(QDialog):
 
         self.date_edit = QLineEdit(date.today().isoformat())
         self.tags_edit = QLineEdit(", ".join(engine.config.default_tags))
-        self.tags_edit.setPlaceholderText("e.g. thesis, draft")
+        self.tags_edit.setPlaceholderText("Optional — e.g. thesis, draft")
         self.note_edit = QLineEdit()
         self.note_edit.setPlaceholderText("Optional note")
         self.set_total_cb = QCheckBox("Set as total for this date instead of adding")
@@ -64,12 +87,15 @@ class QuickLogDialog(QDialog):
 
         layout.addLayout(form)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Log Tally")
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setObjectName("Primary")
-        buttons.accepted.connect(self._submit)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.ok_btn = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.ok_btn.setText("Log Tally")
+        self.ok_btn.setObjectName("Primary")
+        self.buttons.accepted.connect(self._submit)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
 
     def _submit(self) -> None:
         work_id = self.project_combo.currentData()
@@ -80,21 +106,47 @@ class QuickLogDialog(QDialog):
                 "Please connect your TrackBear API key and refresh projects in Settings first.",
             )
             return
+        if self._thread is not None and self._thread.isRunning():
+            return
 
         tags = [t.strip() for t in self.tags_edit.text().split(",") if t.strip()]
-        client = self.engine.client_factory(self.engine.config)
-        try:
-            client.create_tally(
-                measure=self.measure_combo.currentData(),
-                count=self.count_spin.value(),
-                work_id=int(work_id),
-                tally_date=self.date_edit.text().strip() or date.today().isoformat(),
-                note=self.note_edit.text().strip(),
-                tags=tags,
-                set_total=self.set_total_cb.isChecked(),
-            )
-        except TrackBearAPIError as exc:
-            QMessageBox.critical(self, "Log Failed", str(exc))
+        payload = {
+            "measure": self.measure_combo.currentData(),
+            "count": self.count_spin.value(),
+            "work_id": int(work_id),
+            "tally_date": self.date_edit.text().strip() or date.today().isoformat(),
+            "note": self.note_edit.text().strip(),
+            "tags": tags,
+            "set_total": self.set_total_cb.isChecked(),
+        }
+
+        self.ok_btn.setEnabled(False)
+        self.ok_btn.setText("Logging…")
+
+        thread = QThread(self)
+        worker = _QuickLogWorker(self.engine.client_factory, self.engine.config, payload)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_finished)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._clear_thread)
+        self._thread = thread
+        self._worker = worker
+        thread.start()
+
+    def _clear_thread(self) -> None:
+        self._thread = None
+        self._worker = None
+
+    def _on_finished(self, ok: bool, err: str, is_ambiguous: bool) -> None:
+        self.ok_btn.setEnabled(True)
+        self.ok_btn.setText("Log Tally")
+        if not ok:
+            if is_ambiguous:
+                err = f"{err}\n\nThis may already have been saved. Please check TrackBear before trying again."
+            QMessageBox.critical(self, "Log Failed", err)
             return
 
         self.engine.on_log(

@@ -906,10 +906,12 @@ class TrackerEngine:
         stored_ids: Set[str] = set()
         logs: List[Tuple[str, str]] = []
         failed_err: Optional[TrackBearAPIError] = None
+        current_send_id: Optional[str] = None
 
         try:
             client = self.client_factory(self.config)
             for tally in batch:
+                current_send_id = tally.send_id
                 marker = f"{SEND_ID_PREFIX}{tally.send_id}]"
                 if tally.needs_verify:
                     try:
@@ -954,7 +956,9 @@ class TrackerEngine:
                     failed_err = exc
                     break
         except Exception as exc:
-            # S9: never let an unexpected exception escape the worker thread
+            # S9: never let an unexpected exception escape the worker thread; mark current tally ambiguous
+            if current_send_id is not None:
+                ambiguous_ids.add(current_send_id)
             failed_err = TrackBearAPIError(f"Unexpected error while sending: {exc}", is_ambiguous=True)
 
         return {

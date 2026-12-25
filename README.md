@@ -4,7 +4,7 @@
   <p><strong>Set-it-and-forget-it automatic writing tracker for <a href="https://trackbear.app">TrackBear</a>.</strong></p>
   <p>Built for thesis writers, researchers, and anyone writing in <code>.tex</code>, <code>.md</code>, or <code>.txt</code> who never wants to remember to manually log word counts again.</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.2.4-3b82f6?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v0.2.5-3b82f6?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/platform-Windows-0078d4?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square" alt="Python" />
     <img src="https://img.shields.io/badge/theme-Dark%20Default-1e2128?style=flat-square" alt="Theme" />
@@ -35,7 +35,7 @@
 
 ## 🚀 Installation (No Python Needed)
 
-1. Go to the [**Releases**](../../releases/latest) page and download **`TrackBearWatcher-v0.2.4-windows.zip`**.
+1. Go to the [**Releases**](../../releases/latest) page and download **`TrackBearWatcher-v0.2.5-windows.zip`**.
 2. Extract the zip anywhere you like (e.g. `Documents\TrackBearWatcher`).
 3. Run **`TrackBearWatcher\TrackBearWatcher.exe`**.
 4. Open the **Settings** tab for one-time setup:

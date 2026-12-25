@@ -827,11 +827,14 @@ class MainWindow(QMainWindow):
         if self._flushed_on_exit:
             return
         self._flushed_on_exit = True
-        # S1: wait for any active background send and apply its result before flushing on exit
+        # S1 & T2: wait for any active background send; if it times out, skip final send
+        # (unsent words are already persisted in state.json and verified on next startup)
         if self._flush_thread is not None and self._flush_thread.isRunning():
             worker = self._flush_worker
             self._flush_thread.quit()
-            self._flush_thread.wait(20000)
+            finished = self._flush_thread.wait(20000)
+            if not finished:
+                return
             if worker is not None and worker.last_result is not None:
                 self.engine.apply_inflight_result(worker.last_result)
         if self.engine.config.auto_flush_on_exit:

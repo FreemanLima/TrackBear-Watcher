@@ -70,6 +70,12 @@ class TrackBearClient:
                 params=params,
                 timeout=self.timeout,
             )
+        except UnicodeEncodeError as exc:
+            raise TrackBearAPIError(
+                "This API key contains characters that aren't allowed.",
+                status_code=401,
+                is_ambiguous=False,
+            ) from exc
         except requests.ConnectTimeout as exc:
             # Connection never opened, so safe to retry without GET /tally verification (R4)
             raise TrackBearAPIError(
