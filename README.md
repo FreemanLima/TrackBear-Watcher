@@ -4,7 +4,7 @@
   <p><strong>Set-it-and-forget-it automatic writing tracker for <a href="https://trackbear.app">TrackBear</a>.</strong></p>
   <p>Built for thesis writers, researchers, and anyone writing in <code>.tex</code>, <code>.md</code>, or <code>.txt</code> who never wants to remember to manually log word counts again.</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.1.0-3b82f6?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v0.2.0-3b82f6?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/platform-Windows-0078d4?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square" alt="Python" />
     <img src="https://img.shields.io/badge/theme-Dark%20Default-1e2128?style=flat-square" alt="Theme" />
@@ -29,13 +29,13 @@
 - **Lives in your system tray** — Closing the window hides the cute bear icon to the tray so tracking keeps running silently.
 - **Optional launch on Windows startup** — Enable once in Settings to start minimized in the tray whenever you log in.
 - **Dark mode by default** — Clean, easy-on-the-eyes UI with a Light theme option and dismissible inline setup tips on every tab.
-- **Privacy & safe sharing** — Your API key, tracked folders, and baselines are stored locally in `%APPDATA%\TrackBearWatcher` (never inside the app folder or repo).
+- **Privacy & safe sharing** — Your API key, tracked folders, and baselines are stored locally in `%APPDATA%\TrackBearWatcher` (never inside the app folder or repo). By default, tally notes sent to TrackBear include changed file names; you can turn this off in **Settings**.
 
 ---
 
 ## 🚀 Installation (No Python Needed)
 
-1. Go to the [**Releases**](../../releases/latest) page and download **`TrackBearWatcher-v0.1.0-windows.zip`**.
+1. Go to the [**Releases**](../../releases/latest) page and download **`TrackBearWatcher-v0.2.0-windows.zip`**.
 2. Extract the zip anywhere you like (e.g. `Documents\TrackBearWatcher`).
 3. Run **`TrackBearWatcher\TrackBearWatcher.exe`**.
 4. Open the **Settings** tab for one-time setup:
@@ -54,8 +54,8 @@
 ## 🛠️ Running from Source
 
 ```powershell
-git clone <your-repo-url>
-cd WriteTracking
+git clone https://github.com/FreemanLima/TrackBear-Watcher.git
+cd TrackBear-Watcher
 pip install -r requirements.txt
 python main.py
 ```

@@ -16,7 +16,6 @@ def _build_launch_command() -> str:
         exe = Path(sys.executable).resolve()
         return f'"{exe}" --minimized'
 
-    # Prefer pythonw.exe on Windows so login startup doesn't flash a console window
     python_exe = Path(sys.executable).resolve()
     pythonw = python_exe.with_name("pythonw.exe")
     runner = pythonw if pythonw.exists() else python_exe
@@ -29,14 +28,15 @@ def is_startup_supported() -> bool:
 
 
 def is_startup_enabled() -> bool:
+    """Return True only if the registry entry exists AND matches the current app path (L3)."""
     if os.name != "nt":
         return False
     try:
         import winreg
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_RUN_KEY, 0, winreg.KEY_READ) as key:
-            winreg.QueryValueEx(key, REG_VALUE_NAME)
-            return True
+            val, _ = winreg.QueryValueEx(key, REG_VALUE_NAME)
+            return str(val).strip().lower() == _build_launch_command().strip().lower()
     except OSError:
         return False
 

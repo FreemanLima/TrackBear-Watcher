@@ -133,8 +133,8 @@ class SettingsTab(QWidget):
         meas_group = QGroupBox("What to Track (TrackBear Measures)")
         meas_layout = QVBoxLayout(meas_group)
         hint = QLabel(
-            "Words is recommended for most writing. Time tracks active minutes between saves and flushes. "
-            "Chapters & scenes count \\chapter / \\section (LaTeX) or # / ## headings (Markdown)."
+            "Words is recommended for most writing. Time tracks active minutes between saves. "
+            "Chapters & scenes count \\chapter / \\section (LaTeX) or # / ## / ### headings (Markdown)."
         )
         hint.setWordWrap(True)
         hint.setObjectName("Muted")
@@ -158,8 +158,9 @@ class SettingsTab(QWidget):
         self.extensions_edit.setPlaceholderText(".tex, .md, .txt")
         self.ignores_edit = QLineEdit()
         self.ignores_edit.setPlaceholderText(".git, .obsidian, build, *.aux, *.log")
-        self.strip_latex_cb = QCheckBox("Strip LaTeX commands & comments when counting words")
+        self.strip_latex_cb = QCheckBox("Strip LaTeX commands when counting words (comments are always ignored)")
         self.strip_math_cb = QCheckBox("Exclude LaTeX math equations from word count")
+        self.include_filenames_cb = QCheckBox("Include file names in TrackBear tally notes")
         self.theme_combo = QComboBox()
         self.theme_combo.addItem("Dark (default)", "dark")
         self.theme_combo.addItem("Light", "light")
@@ -168,6 +169,7 @@ class SettingsTab(QWidget):
         files_form.addRow("Ignore patterns:", self.ignores_edit)
         files_form.addRow("", self.strip_latex_cb)
         files_form.addRow("", self.strip_math_cb)
+        files_form.addRow("", self.include_filenames_cb)
         files_form.addRow("Theme:", self.theme_combo)
 
         layout.addWidget(files_group)
@@ -191,8 +193,14 @@ class SettingsTab(QWidget):
             current_id = self.engine.config.default_work_id
         self.default_project_combo.clear()
         self.default_project_combo.addItem("(None)", None)
+        known_ids = set()
         for proj in self.engine.config.cached_projects:
-            self.default_project_combo.addItem(f"{proj.get('title')} (#{proj.get('id')})", proj.get("id"))
+            pid = proj.get("id")
+            known_ids.add(pid)
+            self.default_project_combo.addItem(f"{proj.get('title')} (#{pid})", pid)
+        # Preserve an unknown project ID so saving settings never silently clears it (M8)
+        if current_id is not None and current_id not in known_ids:
+            self.default_project_combo.addItem(f"Project #{current_id} (not found)", current_id)
         if current_id is not None:
             idx = self.default_project_combo.findData(current_id)
             if idx >= 0:
@@ -213,6 +221,7 @@ class SettingsTab(QWidget):
         self.ignores_edit.setText(", ".join(cfg.ignore_patterns))
         self.strip_latex_cb.setChecked(cfg.strip_latex_commands)
         self.strip_math_cb.setChecked(cfg.strip_latex_math)
+        self.include_filenames_cb.setChecked(cfg.include_filenames_in_notes)
         idx = self.theme_combo.findData(cfg.theme)
         self.theme_combo.setCurrentIndex(idx if idx >= 0 else 0)
 
@@ -247,21 +256,11 @@ class SettingsTab(QWidget):
             QMessageBox.warning(self, "Failed to Fetch Projects", str(exc))
 
     def save_to_config(self) -> None:
-        cfg = self.engine.config
-        old_theme = cfg.theme
-
-        cfg.api_token = self.token_edit.text().strip()
-        cfg.default_work_id = self.default_project_combo.currentData()
-        cfg.default_tags = [t.strip() for t in self.default_tags_edit.text().split(",") if t.strip()]
-        cfg.interval_minutes = self.interval_spin.value()
-        cfg.minimize_to_tray = self.minimize_tray_cb.isChecked()
-        cfg.auto_flush_on_exit = self.auto_flush_exit_cb.isChecked()
-
+        # Validate BEFORE mutating engine.config (M8)
         selected_measures = [m for m, cb in self._measure_boxes.items() if cb.isChecked()]
         if not selected_measures:
             QMessageBox.warning(self, "No Measures", "Select at least one measure to track.")
             return
-        cfg.enabled_measures = selected_measures
 
         exts = []
         for raw in self.extensions_edit.text().split(","):
@@ -270,14 +269,37 @@ class SettingsTab(QWidget):
                 if not e.startswith("."):
                     e = "." + e
                 exts.append(e)
-        cfg.extensions = exts or [".tex", ".md", ".txt"]
 
+        cfg = self.engine.config
+        old_theme = cfg.theme
+        old_strip_cmds = cfg.strip_latex_commands
+        old_strip_math = cfg.strip_latex_math
+
+        cfg.api_token = self.token_edit.text().strip()
+        cfg.default_work_id = self.default_project_combo.currentData()
+        cfg.default_tags = [t.strip() for t in self.default_tags_edit.text().split(",") if t.strip()]
+        cfg.interval_minutes = self.interval_spin.value()
+        cfg.minimize_to_tray = self.minimize_tray_cb.isChecked()
+        cfg.auto_flush_on_exit = self.auto_flush_exit_cb.isChecked()
+        cfg.enabled_measures = selected_measures
+        cfg.extensions = exts or [".tex", ".md", ".txt"]
         cfg.ignore_patterns = [p.strip() for p in self.ignores_edit.text().split(",") if p.strip()]
         cfg.strip_latex_commands = self.strip_latex_cb.isChecked()
         cfg.strip_latex_math = self.strip_math_cb.isChecked()
+        cfg.include_filenames_in_notes = self.include_filenames_cb.isChecked()
         cfg.theme = self.theme_combo.currentData() or "dark"
 
         self.engine.save_config()
+        self.engine.reset_error_state()
+
+        # H7: changing counting rules must re-baseline tracked files so no false jump is logged
+        if (
+            cfg.strip_latex_commands != old_strip_cmds
+            or cfg.strip_latex_math != old_strip_math
+        ) and cfg.tracked_files:
+            self.engine.rebaseline_all(silent=True)
+            self.engine.on_log("info", "Counting options changed: re-baselined tracked files cleanly.")
+
         if is_startup_supported():
             desired = self.launch_startup_cb.isChecked()
             if desired != is_startup_enabled():

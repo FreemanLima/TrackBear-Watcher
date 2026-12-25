@@ -1,26 +1,46 @@
-"""Unit tests for baseline tracking and the 10-minute hybrid save+timer throttle."""
+"""Unit tests for baseline tracking, H1-H7, M2, M5, M6, M7, M9."""
 
+import json
 from pathlib import Path
+from unittest.mock import patch
 
 from tracker.config import ConfigStore
 from tracker.engine import TrackerEngine
+from tracker.trackbear_api import TrackBearAPIError
 
 
 class FakeClient:
     def __init__(self) -> None:
         self.calls: list[dict] = []
+        self.existing_tallies: list[dict] = []
+        self.next_error: Exception | None = None
+
+    def list_tallies(self, *, work_id=None, tally_date=None):
+        return list(self.existing_tallies)
 
     def create_tally(self, **kwargs):
+        if self.next_error is not None:
+            err = self.next_error
+            self.next_error = None
+            raise err
         self.calls.append(kwargs)
+        self.existing_tallies.append({"note": kwargs.get("note", "")})
         return {"ok": True}
 
 
-def _make_engine(tmp_path: Path, now_box: list[float], fake_client: FakeClient) -> TrackerEngine:
+def _make_engine(
+    tmp_path: Path,
+    now_box: list[float],
+    fake_client: FakeClient,
+    date_box: list[str] | None = None,
+) -> TrackerEngine:
     store = ConfigStore(directory=tmp_path / "appdata")
+    today_fn = (lambda: date_box[0]) if date_box else (lambda: "2026-12-25")
     engine = TrackerEngine(
         store=store,
         client_factory=lambda _cfg: fake_client,
         clock=lambda: now_box[0],
+        today_fn=today_fn,
     )
     engine.config.api_token = "test-token"
     engine.config.default_work_id = 42
@@ -38,12 +58,10 @@ def test_baseline_prevents_logging_existing_content(tmp_path: Path):
     doc = tmp_path / "chapter1.tex"
     doc.write_text("One two three four five.", encoding="utf-8")
 
-    # Enabling tracking sets baseline without logging
     engine.set_file_tracked(str(doc), True, baseline_now=True)
     assert engine.get_baseline(str(doc))["word"] == 5
     assert client.calls == []
 
-    # First save with +3 words logs immediately (no prior log yet)
     doc.write_text("One two three four five six seven eight.", encoding="utf-8")
     assert engine.handle_file_saved(str(doc)) is True
     assert len(client.calls) == 1
@@ -60,13 +78,11 @@ def test_hybrid_throttle_queues_then_flushes_at_interval(tmp_path: Path):
     doc.write_text("Start text.", encoding="utf-8")
     engine.set_file_tracked(str(doc), True, baseline_now=True)
 
-    # First save logs immediately at t=1000
     doc.write_text("Start text plus three words.", encoding="utf-8")
     engine.handle_file_saved(str(doc))
     assert len(client.calls) == 1
     assert client.calls[0]["count"] == 3
 
-    # Second save at t=1200 (200s < 600s) should queue instead of sending
     now[0] = 1200.0
     doc.write_text("Start text plus three words and two.", encoding="utf-8")
     engine.handle_file_saved(str(doc))
@@ -76,15 +92,187 @@ def test_hybrid_throttle_queues_then_flushes_at_interval(tmp_path: Path):
     assert totals == {"word": 2}
     assert rem == 400
 
-    # Tick at t=1599 (still 1s short) does not flush
     now[0] = 1599.0
     assert engine.tick() == []
     assert len(client.calls) == 1
 
-    # Tick at t=1600 (exact 10-min mark) flushes automatically
     now[0] = 1600.0
     flushed = engine.tick()
     assert flushed == ["42"]
     assert len(client.calls) == 2
     assert client.calls[1]["count"] == 2
     assert engine.get_pending_summary()[0] == {}
+
+
+def test_h1_unreadable_file_preserves_baseline_and_pending(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+
+    doc = tmp_path / "locked.tex"
+    doc.write_text("One two three four five.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    with patch("tracker.engine.count_file_metrics", return_value=None):
+        assert engine.handle_file_saved(str(doc)) is False
+
+    assert engine.get_baseline(str(doc))["word"] == 5
+    assert engine.get_pending_summary()[0] == {}
+    assert client.calls == []
+
+
+def test_h2_rebaseline_clears_pending_and_resume_rebaselines(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+
+    doc = tmp_path / "paste.md"
+    doc.write_text("Start.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    # First save logs immediately so next save queues
+    doc.write_text("Start one.", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+    assert len(client.calls) == 1
+
+    # Paste 10 words inside throttle window -> pending
+    now[0] = 1100.0
+    doc.write_text("Start one " + "pasted " * 10, encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+    assert engine.get_pending_summary()[0] == {"word": 10}
+
+    # Re-baseline clears those pending pasted words
+    engine.rebaseline_file(str(doc))
+    assert engine.get_pending_summary()[0] == {}
+
+    # Pause -> edit -> save -> resume should NOT log the pasted text
+    engine.set_paused(True)
+    now[0] = 2000.0
+    doc.write_text("Start one " + "pasted " * 20, encoding="utf-8")
+    engine.set_paused(False)
+    assert engine.handle_file_saved(str(doc)) is False
+    assert len(client.calls) == 1
+
+
+def test_h3_read_timeout_verifies_before_resending(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+
+    doc = tmp_path / "essay.tex"
+    doc.write_text("Alpha beta.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    # Simulate TrackBear saving the tally, then dropping the reply (read timeout)
+    def timeout_after_save(**kwargs):
+        client.calls.append(kwargs)
+        client.existing_tallies.append({"note": kwargs["note"]})
+        raise TrackBearAPIError("Read timeout", is_read_timeout=True)
+
+    client.create_tally = timeout_after_save
+    doc.write_text("Alpha beta gamma delta.", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+    assert len(client.calls) == 1
+
+    # Advance past retry backoff -> tick checks GET /tally, sees marker, does NOT resend!
+    now[0] = 1100.0
+    engine.tick()
+    assert len(client.calls) == 1
+    assert engine.get_pending_summary()[0] == {}
+
+
+def test_h5_time_only_steady_saves_and_offline_cap(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+    engine.config.enabled_measures = ["time"]
+    engine.save_config()
+
+    doc = tmp_path / "thesis.tex"
+    doc.write_text("Hello world.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    # First save logs +1 min even with no word delta
+    doc.write_text("Hello world.", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+    assert len(client.calls) == 1
+    assert client.calls[0]["measure"] == "time"
+    assert client.calls[0]["count"] == 1
+
+    # Simulate 8-hour gap -> capped at interval_minutes (10 min), NOT 480 min!
+    now[0] = 1000.0 + 8 * 3600
+    doc.write_text("Hello world!", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+    assert len(client.calls) == 2
+    assert client.calls[1]["count"] == 10
+
+
+def test_h6_words_saved_without_project_send_once_assigned(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+    engine.config.default_work_id = None
+    engine.save_config()
+
+    doc = tmp_path / "orphan.md"
+    doc.write_text("One two.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    doc.write_text("One two three four five.", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+    assert client.calls == []
+    assert engine.get_pending_summary()[0] == {"word": 3}
+
+    # Assign project -> Log Now sends those previously orphaned words!
+    engine.config.default_work_id = 99
+    engine.save_config()
+    engine.flush_all()
+    assert len(client.calls) == 1
+    assert client.calls[0]["work_id"] == 99
+    assert client.calls[0]["count"] == 3
+
+
+def test_m5_pending_words_keep_original_save_date(tmp_path: Path):
+    now = [1000.0]
+    day = ["2026-12-25"]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client, date_box=day)
+
+    doc = tmp_path / "midnight.md"
+    doc.write_text("Start.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    # First save establishes last_log_ts on Dec 25
+    doc.write_text("Start one.", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+
+    # Queued save on Dec 25
+    now[0] = 1200.0
+    doc.write_text("Start one two three.", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+
+    # Clock crosses midnight -> flush happens on Dec 26, tally must still be dated Dec 25!
+    day[0] = "2026-12-26"
+    now[0] = 1600.0
+    engine.tick()
+    assert len(client.calls) == 2
+    assert client.calls[1]["tally_date"] == "2026-12-25"
+    assert client.calls[1]["count"] == 2
+
+
+def test_m2_corrupt_config_is_backed_up_not_silently_lost(tmp_path: Path):
+    store = ConfigStore(directory=tmp_path / "appdata")
+    store.config_path.write_text("{ invalid json !!!", encoding="utf-8")
+    cfg = store.load_config()
+    assert cfg.interval_minutes == 10
+    assert (tmp_path / "appdata" / "config.json.bad").exists()
+    assert store.load_warning is not None
+
+    # Valid config with UTF-8 BOM and stringified interval_minutes still loads cleanly
+    store.config_path.write_text(
+        json.dumps({"api_token": "abc", "interval_minutes": "15"}),
+        encoding="utf-8-sig",
+    )
+    cfg2 = store.load_config()
+    assert cfg2.api_token == "abc"
+    assert cfg2.interval_minutes == 15

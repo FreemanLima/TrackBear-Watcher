@@ -13,17 +13,32 @@ from tracker import USER_AGENT
 class TrackBearAPIError(RuntimeError):
     """Raised when a TrackBear API request fails."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        is_read_timeout: bool = False,
+        retry_after: Optional[float] = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.is_read_timeout = is_read_timeout
+        self.retry_after = retry_after
+        self.is_permanent = status_code in (400, 401, 403)
+
 
 class TrackBearClient:
     def __init__(
         self,
         api_token: str,
         base_url: str = "https://trackbear.app/api/v1",
-        timeout: int = 15,
+        connect_timeout: float = 5.0,
+        read_timeout: float = 15.0,
     ) -> None:
         self.api_token = api_token.strip()
         self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
+        self.timeout = (connect_timeout, read_timeout)
 
     def _headers(self) -> Dict[str, str]:
         return {
@@ -33,9 +48,16 @@ class TrackBearClient:
             "Accept": "application/json",
         }
 
-    def _request(self, method: str, endpoint: str, json_body: Optional[dict] = None) -> dict | list:
+    def _request(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        json_body: Optional[dict] = None,
+        params: Optional[dict] = None,
+    ) -> dict | list:
         if not self.api_token:
-            raise TrackBearAPIError("No TrackBear API token configured.")
+            raise TrackBearAPIError("No TrackBear API token configured.", status_code=401)
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
         try:
             resp = requests.request(
@@ -43,18 +65,46 @@ class TrackBearClient:
                 url,
                 headers=self._headers(),
                 json=json_body,
+                params=params,
                 timeout=self.timeout,
             )
+        except requests.ReadTimeout as exc:
+            raise TrackBearAPIError(
+                f"Read timeout waiting for TrackBear: {exc}",
+                is_read_timeout=True,
+            ) from exc
         except requests.RequestException as exc:
             raise TrackBearAPIError(f"Network error: {exc}") from exc
 
         if resp.status_code == 401:
-            raise TrackBearAPIError("Unauthorized (401): Check your TrackBear API token.")
+            raise TrackBearAPIError(
+                "Unauthorized (401): Check your TrackBear API token.",
+                status_code=401,
+            )
         if resp.status_code == 403:
-            raise TrackBearAPIError("Forbidden (403): Your token lacks permission for this action.")
+            raise TrackBearAPIError(
+                "Forbidden (403): Your token lacks permission for this action.",
+                status_code=403,
+            )
+        if resp.status_code == 429:
+            retry_after: Optional[float] = None
+            raw_ra = resp.headers.get("Retry-After")
+            if raw_ra:
+                try:
+                    retry_after = float(raw_ra)
+                except ValueError:
+                    retry_after = None
+            raise TrackBearAPIError(
+                "Rate limited (429): Too many requests to TrackBear.",
+                status_code=429,
+                retry_after=retry_after,
+            )
         if not resp.ok:
             detail = resp.text[:300].strip()
-            raise TrackBearAPIError(f"TrackBear API error ({resp.status_code}): {detail}")
+            raise TrackBearAPIError(
+                f"TrackBear API error ({resp.status_code}): {detail}",
+                status_code=resp.status_code,
+            )
 
         if not resp.content:
             return {}
@@ -63,18 +113,16 @@ class TrackBearClient:
         except ValueError as exc:
             raise TrackBearAPIError(f"Invalid JSON response from TrackBear: {exc}") from exc
 
-    def _unwrap_data(self, payload: dict | list) -> dict | list:
+    @staticmethod
+    def _unwrap_data(payload: dict | list) -> dict | list:
         if isinstance(payload, dict) and "data" in payload:
             return payload["data"]
         return payload
 
     def ping_token(self) -> Tuple[bool, str]:
-        """Verify the configured API token."""
+        """Verify the configured API token (TrackBear responds with 'pong')."""
         try:
-            result = self._request("GET", "/ping/api-token")
-            data = self._unwrap_data(result)
-            if isinstance(data, dict) and data.get("username"):
-                return True, f"Connected as {data['username']}"
+            self._request("GET", "/ping/api-token")
             return True, "Connected successfully."
         except TrackBearAPIError as exc:
             return False, str(exc)
@@ -104,6 +152,17 @@ class TrackBearClient:
                 if t.get("name")
             ]
         return []
+
+    def list_tallies(self, *, work_id: Optional[int] = None, tally_date: Optional[str] = None) -> List[dict]:
+        """Fetch tallies, optionally filtered by project or date (used for H3 duplicate checks)."""
+        params: dict = {}
+        if work_id is not None:
+            params["workId"] = int(work_id)
+        if tally_date:
+            params["startDate"] = tally_date
+            params["endDate"] = tally_date
+        raw = self._unwrap_data(self._request("GET", "/tally", params=params or None))
+        return raw if isinstance(raw, list) else []
 
     def create_tally(
         self,

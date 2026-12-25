@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 ALL_MEASURES = ["word", "time", "page", "chapter", "scene", "line"]
 
@@ -75,6 +76,31 @@ class PathRule:
     tags: List[str] = field(default_factory=list)
 
 
+def _as_int(val, default: int, *, minimum: Optional[int] = None) -> int:
+    try:
+        out = int(val)
+    except (TypeError, ValueError):
+        return default
+    if minimum is not None and out < minimum:
+        return minimum
+    return out
+
+
+def _as_opt_int(val) -> Optional[int]:
+    if val is None or val == "":
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_str_list(val, default: List[str]) -> List[str]:
+    if not isinstance(val, list):
+        return list(default)
+    return [str(x) for x in val if isinstance(x, (str, int, float))]
+
+
 @dataclass
 class AppConfig:
     api_token: str = ""
@@ -93,6 +119,7 @@ class AppConfig:
     strip_latex_math: bool = True
     auto_flush_on_exit: bool = True
     minimize_to_tray: bool = True
+    include_filenames_in_notes: bool = True
     cached_projects: List[dict] = field(default_factory=list)
     cached_tags: List[dict] = field(default_factory=list)
 
@@ -101,12 +128,46 @@ class AppConfig:
 
     @classmethod
     def from_dict(cls, data: dict) -> "AppConfig":
-        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
-        cfg = cls(**known)
-        if cfg.interval_minutes < 1:
-            cfg.interval_minutes = 1
-        if not cfg.enabled_measures:
-            cfg.enabled_measures = ["word"]
+        cfg = cls()
+        cfg.api_token = str(data.get("api_token", "")) if data.get("api_token") is not None else ""
+        base_url = data.get("api_base_url")
+        if isinstance(base_url, str) and base_url.strip():
+            cfg.api_base_url = base_url.strip()
+        cfg.default_work_id = _as_opt_int(data.get("default_work_id"))
+        cfg.default_tags = _as_str_list(data.get("default_tags"), [])
+
+        measures = [m for m in _as_str_list(data.get("enabled_measures"), ["word"]) if m in ALL_MEASURES]
+        cfg.enabled_measures = measures or ["word"]
+
+        cfg.interval_minutes = _as_int(data.get("interval_minutes"), 10, minimum=1)
+        cfg.extensions = _as_str_list(data.get("extensions"), DEFAULT_EXTENSIONS) or list(DEFAULT_EXTENSIONS)
+        cfg.ignore_patterns = _as_str_list(data.get("ignore_patterns"), DEFAULT_IGNORE_PATTERNS)
+        cfg.root_folders = _as_str_list(data.get("root_folders"), [])
+        cfg.tracked_files = _as_str_list(data.get("tracked_files"), [])
+
+        raw_rules = data.get("path_rules")
+        if isinstance(raw_rules, dict):
+            clean_rules: Dict[str, dict] = {}
+            for k, v in raw_rules.items():
+                if isinstance(k, str) and isinstance(v, dict):
+                    clean_rules[k] = {
+                        "work_id": _as_opt_int(v.get("work_id")),
+                        "tags": _as_str_list(v.get("tags"), []),
+                    }
+            cfg.path_rules = clean_rules
+
+        theme = data.get("theme")
+        cfg.theme = theme if theme in ("dark", "light") else "dark"
+        cfg.strip_latex_commands = bool(data.get("strip_latex_commands", True))
+        cfg.strip_latex_math = bool(data.get("strip_latex_math", True))
+        cfg.auto_flush_on_exit = bool(data.get("auto_flush_on_exit", True))
+        cfg.minimize_to_tray = bool(data.get("minimize_to_tray", True))
+        cfg.include_filenames_in_notes = bool(data.get("include_filenames_in_notes", True))
+
+        if isinstance(data.get("cached_projects"), list):
+            cfg.cached_projects = [p for p in data["cached_projects"] if isinstance(p, dict)]
+        if isinstance(data.get("cached_tags"), list):
+            cfg.cached_tags = [t for t in data["cached_tags"] if isinstance(t, dict)]
         return cfg
 
     def get_rule_for_path(self, file_path: str) -> PathRule:
@@ -119,14 +180,13 @@ class AppConfig:
         work_id: Optional[int] = None
         tags: List[str] = []
 
-        # Walk up parent directories looking for explicit rules
         cur = Path(norm_target)
         for candidate in [cur, *cur.parents]:
             key = os.path.normcase(os.path.normpath(str(candidate)))
             if key in normalized_rules:
                 rule = normalized_rules[key]
                 if work_id is None and rule.get("work_id") is not None:
-                    work_id = int(rule["work_id"])
+                    work_id = _as_opt_int(rule["work_id"])
                 if not tags and rule.get("tags"):
                     tags = list(rule["tags"])
                 if work_id is not None and tags:
@@ -146,20 +206,50 @@ class AppConfig:
             self.path_rules[norm] = {"work_id": work_id, "tags": list(tags)}
 
 
+def _empty_state() -> dict:
+    return {
+        "counter_version": 0,
+        "baselines": {},
+        "file_meta": {},
+        "last_log_ts": {},
+        "last_save_ts": {},
+        "pending_entries": [],
+        "inflight": [],
+    }
+
+
 class ConfigStore:
     def __init__(self, directory: Optional[Path] = None) -> None:
         self.dir = Path(directory) if directory else get_app_data_dir()
         self.dir.mkdir(parents=True, exist_ok=True)
         self.config_path = self.dir / "config.json"
         self.state_path = self.dir / "state.json"
+        self.load_warning: Optional[str] = None
+
+    def _backup_bad_file(self, path: Path) -> Optional[Path]:
+        if not path.exists():
+            return None
+        backup = path.with_suffix(path.suffix + ".bad")
+        try:
+            shutil.copy2(path, backup)
+            return backup
+        except OSError:
+            return None
 
     def load_config(self) -> AppConfig:
+        self.load_warning = None
         if not self.config_path.exists():
             return AppConfig()
         try:
-            data = json.loads(self.config_path.read_text(encoding="utf-8"))
-            return AppConfig.from_dict(data if isinstance(data, dict) else {})
-        except Exception:
+            text = self.config_path.read_text(encoding="utf-8-sig")
+            data = json.loads(text)
+            if not isinstance(data, dict):
+                raise ValueError("config.json must contain a JSON object")
+            return AppConfig.from_dict(data)
+        except Exception as exc:
+            backup = self._backup_bad_file(self.config_path)
+            where = f" (backed up to {backup.name})" if backup else ""
+            self.load_warning = f"Could not read config.json: {exc}{where}. Using defaults."
             return AppConfig()
 
     def save_config(self, config: AppConfig) -> None:
@@ -169,19 +259,38 @@ class ConfigStore:
 
     def load_state(self) -> dict:
         if not self.state_path.exists():
-            return {"baselines": {}, "last_log_ts": {}, "pending": {}}
+            return _empty_state()
         try:
-            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+            text = self.state_path.read_text(encoding="utf-8-sig")
+            data = json.loads(text)
             if not isinstance(data, dict):
-                return {"baselines": {}, "last_log_ts": {}, "pending": {}}
-            data.setdefault("baselines", {})
-            data.setdefault("last_log_ts", {})
-            data.setdefault("pending", {})
-            return data
-        except Exception:
-            return {"baselines": {}, "last_log_ts": {}, "pending": {}}
+                raise ValueError("state.json must contain a JSON object")
+            out = _empty_state()
+            out["counter_version"] = _as_int(data.get("counter_version"), 0)
+            if isinstance(data.get("baselines"), dict):
+                out["baselines"] = data["baselines"]
+            if isinstance(data.get("file_meta"), dict):
+                out["file_meta"] = data["file_meta"]
+            if isinstance(data.get("last_log_ts"), dict):
+                out["last_log_ts"] = data["last_log_ts"]
+            if isinstance(data.get("last_save_ts"), dict):
+                out["last_save_ts"] = data["last_save_ts"]
+            if isinstance(data.get("pending_entries"), list):
+                out["pending_entries"] = data["pending_entries"]
+            if isinstance(data.get("inflight"), list):
+                out["inflight"] = data["inflight"]
+            return out
+        except Exception as exc:
+            self._backup_bad_file(self.state_path)
+            if not self.load_warning:
+                self.load_warning = f"Could not read state.json: {exc}. Resetting tracking state."
+            return _empty_state()
 
-    def save_state(self, state: dict) -> None:
-        tmp = self.state_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-        tmp.replace(self.state_path)
+    def save_state(self, state: dict) -> Tuple[bool, Optional[str]]:
+        try:
+            tmp = self.state_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+            tmp.replace(self.state_path)
+            return True, None
+        except OSError as exc:
+            return False, str(exc)

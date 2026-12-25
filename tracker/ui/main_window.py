@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+import logging
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QIcon, QPixmap
@@ -45,9 +46,10 @@ ROLE_IS_DIR = Qt.ItemDataRole.UserRole + 1
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, engine: TrackerEngine) -> None:
+    def __init__(self, engine: TrackerEngine, logger: Optional[logging.Logger] = None) -> None:
         super().__init__()
         self.engine = engine
+        self._logger = logger
         self._updating_tree = False
         self._selected_path: Optional[str] = None
         self._selected_is_dir = False
@@ -290,6 +292,11 @@ class MainWindow(QMainWindow):
         ts = datetime.now().strftime("%H:%M:%S")
         tag = level.upper()
         self.log_view.appendPlainText(f"[{ts}] [{tag}] {message}")
+        if self._logger is not None:
+            log_fn = self._logger.error if level == "error" else (
+                self._logger.warning if level == "warn" else self._logger.info
+            )
+            log_fn("[%s] %s", tag, message)
 
     # ── Timer & Actions ───────────────────────────────────────────────────────
 
@@ -298,28 +305,26 @@ class MainWindow(QMainWindow):
         self._refresh_status_bar()
 
     def _toggle_pause(self) -> None:
-        self.engine.paused = not self.engine.paused
+        self.engine.set_paused(not self.engine.paused)
         if self.engine.paused:
             self.status_badge.setText("● Paused")
             self.status_badge.setObjectName("StatusPaused")
             self.pause_btn.setText("Resume")
             if self._tray_pause_action is not None:
                 self._tray_pause_action.setText("Resume Tracking")
-            self.append_log("info", "Tracking paused.")
         else:
             self.status_badge.setText("● Watching")
             self.status_badge.setObjectName("StatusWatching")
             self.pause_btn.setText("Pause")
             if self._tray_pause_action is not None:
                 self._tray_pause_action.setText("Pause Tracking")
-            self.append_log("info", "Tracking resumed.")
         self.status_badge.style().unpolish(self.status_badge)
         self.status_badge.style().polish(self.status_badge)
         self._update_tray_tooltip()
+        self.rebuild_tree()
 
     def _manual_flush(self) -> None:
-        self.engine.check_for_changes()
-        flushed = self.engine.flush_all()
+        flushed = self.engine.flush_all(check_first=True)
         if flushed == 0:
             totals, _ = self.engine.get_pending_summary()
             if not totals:
@@ -384,14 +389,38 @@ class MainWindow(QMainWindow):
             item = item.parent()
         root_path = item.data(0, ROLE_PATH)
         if root_path in self.engine.config.root_folders:
-            files = [str(p) for p in self.engine.scan_folder(root_path)]
-            self.engine.set_files_tracked_bulk(files, False)
-            self.engine.config.root_folders.remove(root_path)
-            self.engine.save_config()
-            self.append_log("info", f"Removed folder: {root_path}")
+            self.engine.remove_root_folder(root_path)
             self.rebuild_tree()
 
+    def _collect_expanded_paths(self, item: QTreeWidgetItem, out: Set[str]) -> None:
+        if item.isExpanded():
+            p = item.data(0, ROLE_PATH)
+            if p:
+                out.add(str(p))
+        for i in range(item.childCount()):
+            self._collect_expanded_paths(item.child(i), out)
+
+    def _restore_expanded_and_selection(
+        self, item: QTreeWidgetItem, expanded: Set[str], selected: Optional[str]
+    ) -> None:
+        p = item.data(0, ROLE_PATH)
+        p_str = str(p) if p else ""
+        if p_str in expanded:
+            item.setExpanded(True)
+        if selected and p_str == selected:
+            self.tree.setCurrentItem(item)
+        for i in range(item.childCount()):
+            self._restore_expanded_and_selection(item.child(i), expanded, selected)
+
     def rebuild_tree(self) -> None:
+        # L5: preserve expanded folders and selection across tree refreshes
+        expanded_paths: Set[str] = set()
+        for i in range(self.tree.topLevelItemCount()):
+            self._collect_expanded_paths(self.tree.topLevelItem(i), expanded_paths)
+        cur_item = self.tree.currentItem()
+        selected_path = str(cur_item.data(0, ROLE_PATH)) if cur_item is not None else self._selected_path
+        first_load = self.tree.topLevelItemCount() == 0
+
         self._updating_tree = True
         self.tree.clear()
 
@@ -449,7 +478,10 @@ class MainWindow(QMainWindow):
 
             self._sync_dir_check_states(root_item)
             self.tree.addTopLevelItem(root_item)
-            root_item.setExpanded(True)
+            if first_load or root_path in expanded_paths:
+                root_item.setExpanded(True)
+            if expanded_paths or selected_path:
+                self._restore_expanded_and_selection(root_item, expanded_paths, selected_path)
 
         self.tracked_count_lbl.setText(f"{len(self.engine.config.tracked_files)} tracked")
         self._updating_tree = False
@@ -645,9 +677,7 @@ class MainWindow(QMainWindow):
     def _quit_app(self) -> None:
         self._quitting = True
         if self.engine.config.auto_flush_on_exit:
-            totals, _ = self.engine.get_pending_summary()
-            if totals:
-                self.engine.flush_all()
+            self.engine.flush_all(check_first=True)
         if self._tray is not None:
             self._tray.hide()
         app = QApplication.instance()
@@ -674,9 +704,7 @@ class MainWindow(QMainWindow):
             return
 
         if self.engine.config.auto_flush_on_exit:
-            totals, _ = self.engine.get_pending_summary()
-            if totals:
-                self.engine.flush_all()
+            self.engine.flush_all(check_first=True)
         if self._tray is not None:
             self._tray.hide()
         event.accept()
