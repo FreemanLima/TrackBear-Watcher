@@ -1,0 +1,291 @@
+"""One-time setup & customization Settings tab."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tracker.config import ALL_MEASURES, MEASURE_LABELS
+from tracker.engine import TrackerEngine
+from tracker.startup import is_startup_enabled, is_startup_supported, set_startup_enabled
+from tracker.trackbear_api import TrackBearAPIError
+from tracker.ui.help_banner import HelpBanner
+
+
+class SettingsTab(QWidget):
+    settings_saved = Signal()
+    theme_changed = Signal(str)
+
+    def __init__(self, engine: TrackerEngine, parent=None) -> None:
+        super().__init__(parent)
+        self.engine = engine
+        self._measure_boxes: dict[str, QCheckBox] = {}
+        self._build_ui()
+        self.load_from_config()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setSpacing(12)
+        layout.setContentsMargins(4, 4, 12, 12)
+
+        self.help_banner = HelpBanner(
+            "<b>First-time setup:</b> 1) Paste your TrackBear API key (from your TrackBear account menu → API Keys) "
+            "and click <b>Test &amp; Refresh Projects</b>. "
+            "2) Choose a <b>Default Project</b> (<b>Tags are optional</b>). "
+            "3) Pick your interval &amp; measures, then click <b>Save Settings</b>."
+        )
+        layout.addWidget(self.help_banner)
+
+        # ── TrackBear Connection ──────────────────────────────────────────────
+        conn_group = QGroupBox("TrackBear Connection")
+        conn_form = QFormLayout(conn_group)
+        conn_form.setSpacing(10)
+
+        token_row = QHBoxLayout()
+        self.token_edit = QLineEdit()
+        self.token_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.token_edit.setPlaceholderText("Paste your TrackBear API key")
+        self.show_token_btn = QPushButton("Show")
+        self.show_token_btn.setCheckable(True)
+        self.show_token_btn.toggled.connect(
+            lambda checked: self.token_edit.setEchoMode(
+                QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+            )
+        )
+        token_row.addWidget(self.token_edit, 1)
+        token_row.addWidget(self.show_token_btn)
+
+        self.test_btn = QPushButton("Test && Refresh Projects")
+        self.test_btn.clicked.connect(self._test_and_refresh)
+        self.conn_status = QLabel("Not tested yet.")
+        self.conn_status.setObjectName("Muted")
+
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.test_btn)
+        status_row.addWidget(self.conn_status, 1)
+
+        self.default_project_combo = QComboBox()
+        self.default_project_combo.setToolTip(
+            "Fallback TrackBear project used when a folder or file doesn't have its own rule."
+        )
+        self.default_tags_edit = QLineEdit()
+        self.default_tags_edit.setPlaceholderText("Optional — e.g. thesis, auto")
+        self.default_tags_edit.setToolTip(
+            "Optional comma-separated labels sent with every tally (leave blank if you don't use tags)."
+        )
+
+        conn_form.addRow("API Key:", token_row)
+        conn_form.addRow("", status_row)
+        conn_form.addRow("Default Project:", self.default_project_combo)
+        conn_form.addRow("Default Tags:", self.default_tags_edit)
+
+        layout.addWidget(conn_group)
+
+        # ── Logging Behavior ──────────────────────────────────────────────────
+        log_group = QGroupBox("Logging && Timing")
+        log_form = QFormLayout(log_group)
+        log_form.setSpacing(10)
+
+        self.interval_spin = QSpinBox()
+        self.interval_spin.setRange(1, 120)
+        self.interval_spin.setSuffix(" minutes")
+        self.interval_spin.setToolTip(
+            "Saves are logged immediately if this many minutes have passed since the last log, "
+            "or queued and automatically flushed right at the mark."
+        )
+
+        self.auto_flush_exit_cb = QCheckBox("Automatically log pending changes when exiting the app")
+        self.minimize_tray_cb = QCheckBox("Minimize to system tray when closing window (keeps watching)")
+        self.launch_startup_cb = QCheckBox("Launch automatically on Windows startup (starts in tray)")
+        self.launch_startup_cb.setEnabled(is_startup_supported())
+
+        log_form.addRow("Log interval:", self.interval_spin)
+        log_form.addRow("", self.minimize_tray_cb)
+        log_form.addRow("", self.launch_startup_cb)
+        log_form.addRow("", self.auto_flush_exit_cb)
+
+        layout.addWidget(log_group)
+
+        # ── Measures ──────────────────────────────────────────────────────────
+        meas_group = QGroupBox("What to Track (TrackBear Measures)")
+        meas_layout = QVBoxLayout(meas_group)
+        hint = QLabel(
+            "Words is recommended for most writing. Time tracks active minutes between saves and flushes. "
+            "Chapters & scenes count \\chapter / \\section (LaTeX) or # / ## headings (Markdown)."
+        )
+        hint.setWordWrap(True)
+        hint.setObjectName("Muted")
+        meas_layout.addWidget(hint)
+
+        grid = QGridLayout()
+        for i, measure in enumerate(ALL_MEASURES):
+            cb = QCheckBox(MEASURE_LABELS[measure])
+            self._measure_boxes[measure] = cb
+            grid.addWidget(cb, i // 3, i % 3)
+        meas_layout.addLayout(grid)
+
+        layout.addWidget(meas_group)
+
+        # ── File Scanning & Appearance ────────────────────────────────────────
+        files_group = QGroupBox("Files && Parsing")
+        files_form = QFormLayout(files_group)
+        files_form.setSpacing(10)
+
+        self.extensions_edit = QLineEdit()
+        self.extensions_edit.setPlaceholderText(".tex, .md, .txt")
+        self.ignores_edit = QLineEdit()
+        self.ignores_edit.setPlaceholderText(".git, .obsidian, build, *.aux, *.log")
+        self.strip_latex_cb = QCheckBox("Strip LaTeX commands & comments when counting words")
+        self.strip_math_cb = QCheckBox("Exclude LaTeX math equations from word count")
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItem("Dark (default)", "dark")
+        self.theme_combo.addItem("Light", "light")
+
+        files_form.addRow("Extensions:", self.extensions_edit)
+        files_form.addRow("Ignore patterns:", self.ignores_edit)
+        files_form.addRow("", self.strip_latex_cb)
+        files_form.addRow("", self.strip_math_cb)
+        files_form.addRow("Theme:", self.theme_combo)
+
+        layout.addWidget(files_group)
+
+        # ── Save Bar ──────────────────────────────────────────────────────────
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        self.save_btn = QPushButton("Save Settings")
+        self.save_btn.setObjectName("Primary")
+        self.save_btn.clicked.connect(self.save_to_config)
+        btn_row.addWidget(self.save_btn)
+        layout.addLayout(btn_row)
+        layout.addStretch(1)
+
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+
+    def refresh_project_dropdown(self) -> None:
+        current_id = self.default_project_combo.currentData()
+        if current_id is None:
+            current_id = self.engine.config.default_work_id
+        self.default_project_combo.clear()
+        self.default_project_combo.addItem("(None)", None)
+        for proj in self.engine.config.cached_projects:
+            self.default_project_combo.addItem(f"{proj.get('title')} (#{proj.get('id')})", proj.get("id"))
+        if current_id is not None:
+            idx = self.default_project_combo.findData(current_id)
+            if idx >= 0:
+                self.default_project_combo.setCurrentIndex(idx)
+
+    def load_from_config(self) -> None:
+        cfg = self.engine.config
+        self.token_edit.setText(cfg.api_token)
+        self.refresh_project_dropdown()
+        self.default_tags_edit.setText(", ".join(cfg.default_tags))
+        self.interval_spin.setValue(cfg.interval_minutes)
+        self.minimize_tray_cb.setChecked(cfg.minimize_to_tray)
+        self.launch_startup_cb.setChecked(is_startup_enabled())
+        self.auto_flush_exit_cb.setChecked(cfg.auto_flush_on_exit)
+        for m, cb in self._measure_boxes.items():
+            cb.setChecked(m in cfg.enabled_measures)
+        self.extensions_edit.setText(", ".join(cfg.extensions))
+        self.ignores_edit.setText(", ".join(cfg.ignore_patterns))
+        self.strip_latex_cb.setChecked(cfg.strip_latex_commands)
+        self.strip_math_cb.setChecked(cfg.strip_latex_math)
+        idx = self.theme_combo.findData(cfg.theme)
+        self.theme_combo.setCurrentIndex(idx if idx >= 0 else 0)
+
+    def _test_and_refresh(self) -> None:
+        token = self.token_edit.text().strip()
+        if not token:
+            self.conn_status.setText("Please enter your API key first.")
+            return
+        self.engine.config.api_token = token
+        self.engine.save_config()
+        client = self.engine.client_factory(self.engine.config)
+        ok, msg = client.ping_token()
+        if not ok:
+            self.conn_status.setText(msg)
+            QMessageBox.warning(self, "Connection Failed", msg)
+            return
+
+        try:
+            projects = client.list_projects()
+            self.engine.config.cached_projects = projects
+            try:
+                self.engine.config.cached_tags = client.list_tags()
+            except TrackBearAPIError:
+                pass
+            self.engine.save_config()
+            self.refresh_project_dropdown()
+            self.conn_status.setText(f"{msg} ({len(projects)} projects loaded)")
+            self.engine.on_log("sync", f"Connected to TrackBear ({len(projects)} projects loaded).")
+            self.settings_saved.emit()
+        except TrackBearAPIError as exc:
+            self.conn_status.setText(str(exc))
+            QMessageBox.warning(self, "Failed to Fetch Projects", str(exc))
+
+    def save_to_config(self) -> None:
+        cfg = self.engine.config
+        old_theme = cfg.theme
+
+        cfg.api_token = self.token_edit.text().strip()
+        cfg.default_work_id = self.default_project_combo.currentData()
+        cfg.default_tags = [t.strip() for t in self.default_tags_edit.text().split(",") if t.strip()]
+        cfg.interval_minutes = self.interval_spin.value()
+        cfg.minimize_to_tray = self.minimize_tray_cb.isChecked()
+        cfg.auto_flush_on_exit = self.auto_flush_exit_cb.isChecked()
+
+        selected_measures = [m for m, cb in self._measure_boxes.items() if cb.isChecked()]
+        if not selected_measures:
+            QMessageBox.warning(self, "No Measures", "Select at least one measure to track.")
+            return
+        cfg.enabled_measures = selected_measures
+
+        exts = []
+        for raw in self.extensions_edit.text().split(","):
+            e = raw.strip().lower()
+            if e:
+                if not e.startswith("."):
+                    e = "." + e
+                exts.append(e)
+        cfg.extensions = exts or [".tex", ".md", ".txt"]
+
+        cfg.ignore_patterns = [p.strip() for p in self.ignores_edit.text().split(",") if p.strip()]
+        cfg.strip_latex_commands = self.strip_latex_cb.isChecked()
+        cfg.strip_latex_math = self.strip_math_cb.isChecked()
+        cfg.theme = self.theme_combo.currentData() or "dark"
+
+        self.engine.save_config()
+        if is_startup_supported():
+            desired = self.launch_startup_cb.isChecked()
+            if desired != is_startup_enabled():
+                ok, msg = set_startup_enabled(desired)
+                self.engine.on_log("info" if ok else "error", msg)
+                if not ok:
+                    QMessageBox.warning(self, "Startup Setting", msg)
+        self.engine.on_log("info", "Settings saved.")
+        if cfg.theme != old_theme:
+            self.theme_changed.emit(cfg.theme)
+        self.settings_saved.emit()

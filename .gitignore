@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# User-specific secrets & state (stored in AppData, listed here as extra safety)
+config.json
+state.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
