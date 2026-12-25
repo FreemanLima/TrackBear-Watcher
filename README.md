@@ -35,16 +35,19 @@
 
 ## 🚀 Installation (No Python Needed)
 
-1. Go to the [**Releases**](../../releases/latest) page and download **`TrackBearWatcher.exe`**.
-2. Run `TrackBearWatcher.exe`.
-3. Open the **Settings** tab for one-time setup:
+1. Go to the [**Releases**](../../releases/latest) page and download **`TrackBearWatcher-v0.1.0-windows.zip`**.
+2. Extract the zip anywhere you like (e.g. `Documents\TrackBearWatcher`).
+3. Run **`TrackBearWatcher\TrackBearWatcher.exe`**.
+4. Open the **Settings** tab for one-time setup:
    - Paste your TrackBear API key (TrackBear account menu → **API Keys**) and click **Test & Refresh Projects**.
    - Pick your **Default Project** (*tags are completely optional*).
    - Adjust the log interval / measures if you like, and optionally check **Launch automatically on Windows startup (starts in tray)**.
    - Click **Save Settings**.
-4. Open the **Files** tab, click **+ Add Folder**, and check the files or folders you want tracked.
+5. Open the **Files** tab, click **+ Add Folder**, and check the files or folders you want tracked.
 
-> **Updating later is painless:** Download the new `TrackBearWatcher.exe` from Releases and replace the old file. All your settings, API key, tracked folders, and baselines stay intact in `%APPDATA%\TrackBearWatcher`.
+> **Note on Windows SmartScreen:** Because this is a free, unsigned open-source app, Windows may occasionally show an "unknown publisher" warning the first time you run it—click **More info → Run anyway** (or run from source below if you prefer).
+>
+> **Updating later is painless:** Extract the new zip and replace the old folder. All your settings, API key, tracked folders, and baselines stay intact in `%APPDATA%\TrackBearWatcher`.
 
 ---
 
