@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -45,6 +45,19 @@ ROLE_PATH = Qt.ItemDataRole.UserRole
 ROLE_IS_DIR = Qt.ItemDataRole.UserRole + 1
 
 
+class _FlushWorker(QObject):
+    finished = Signal(dict)
+
+    def __init__(self, engine: TrackerEngine, batch: list) -> None:
+        super().__init__()
+        self._engine = engine
+        self._batch = batch
+
+    def run(self) -> None:
+        result = self._engine.execute_inflight_batch(self._batch)
+        self.finished.emit(result)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, engine: TrackerEngine, logger: Optional[logging.Logger] = None) -> None:
         super().__init__()
@@ -57,6 +70,8 @@ class MainWindow(QMainWindow):
         self._flushed_on_exit = False
         self._shown_tray_notice = False
         self._app_icon: Optional[QIcon] = None
+        self._flush_thread: Optional[QThread] = None
+        self._flush_worker: Optional[_FlushWorker] = None
 
         self.setWindowTitle(APP_NAME)
         self.resize(980, 660)
@@ -306,8 +321,65 @@ class MainWindow(QMainWindow):
 
     # ── Timer & Actions ───────────────────────────────────────────────────────
 
+    def _start_async_flush(self, *, force: bool = False) -> bool:
+        """R5: run TrackBear HTTP calls on a worker thread so the window never freezes."""
+        if self._flush_thread is not None and self._flush_thread.isRunning():
+            return False
+        if not self.engine.promote_due_to_inflight(force=force):
+            return False
+        batch = self.engine.snapshot_inflight()
+        if not batch or not self.engine.config.api_token.strip():
+            return False
+
+        thread = QThread(self)
+        worker = _FlushWorker(self.engine, batch)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_async_flush_finished)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._clear_flush_thread)
+        self._flush_thread = thread
+        self._flush_worker = worker
+        thread.start()
+        return True
+
+    def _clear_flush_thread(self) -> None:
+        self._flush_thread = None
+        self._flush_worker = None
+
+    def _on_async_flush_finished(self, result: dict) -> None:
+        self.engine.apply_inflight_result(result)
+        self._refresh_status_bar()
+        self.rebuild_tree()
+
+    def _prompt_newly_discovered(self) -> None:
+        while self.engine.newly_discovered:
+            path, metrics = self.engine.newly_discovered.pop(0)
+            words = metrics.get("word", 0)
+            reply = QMessageBox.question(
+                self,
+                "New File Found",
+                f"A new file was found inside a tracked folder:\n\n"
+                f"{Path(path).name} ({words} words)\n\n"
+                f"Count these existing words as newly written?\n"
+                f"(Choose 'No' if this file was pasted or imported.)",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self.engine.count_existing_for_new_file(path, metrics)
+
     def _on_tick(self) -> None:
-        self.engine.tick()
+        now = self.engine.clock()
+        if not self.engine.paused and (now - self.engine._last_folder_scan_ts) >= 60.0:
+            self.engine._last_folder_scan_ts = now
+            self.engine.discover_new_files()
+            if self.engine.newly_discovered:
+                self._prompt_newly_discovered()
+        self.engine.check_for_changes(require_settle=True)
+        self._start_async_flush(force=False)
         self._refresh_status_bar()
 
     def _sync_paused_ui(self) -> None:
@@ -333,8 +405,9 @@ class MainWindow(QMainWindow):
         self.rebuild_tree()
 
     def _manual_flush(self) -> None:
-        flushed = self.engine.flush_all(check_first=True)
-        if flushed == 0:
+        self.engine.check_for_changes(require_settle=False)
+        started = self._start_async_flush(force=True)
+        if not started:
             totals, _ = self.engine.get_pending_summary()
             if not totals:
                 self.append_log("info", "Nothing pending to log right now.")

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, Optional
 
 # Bump whenever counting logic changes so existing baselines auto-rebaseline cleanly (H7).
-COUNTER_VERSION = 3
+COUNTER_VERSION = 4
 
 # Word token matching letters/digits including Unicode accented characters
 WORD_RE = re.compile(r"\b[\w'-]+\b", re.UNICODE)
@@ -55,6 +55,9 @@ TEX_IGNORE_CMD_WITH_ARG_RE = re.compile(
 TEX_CHAPTER_RE = re.compile(r"\\chapter\*?\s*(?:\[[^\]]*\])?\{")
 TEX_SECTION_RE = re.compile(r"\\section\*?\s*(?:\[[^\]]*\])?\{")
 TEX_FORMATTING_CMD_RE = re.compile(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?")
+# Unwrap LaTeX accent commands so `caf\'e` -> `cafe` and `a\c{c}\~ao` -> `acao` (1 word each)
+TEX_ACCENT_BRACE_RE = re.compile(r"\\(?:['`^\"~=.]|[uvHcdbkr])\{([a-zA-Z])\}")
+TEX_ACCENT_CHAR_RE = re.compile(r"\\['`^\"~=.]\s*([a-zA-Z])")
 # Handle \\% (line break followed by comment) cleanly
 TEX_COMMENT_LINE_RE = re.compile(r"(?<!\\)((?:\\\\)*)%.*$", re.MULTILINE)
 
@@ -107,6 +110,8 @@ def _strip_tex(text: str, strip_commands: bool = True, strip_math: bool = True) 
     if strip_commands:
         cleaned = TEX_HREF_RE.sub(r"\1", cleaned)
         cleaned = TEX_CITE_RE.sub(" ", cleaned)
+        cleaned = TEX_ACCENT_BRACE_RE.sub(r"\1", cleaned)
+        cleaned = TEX_ACCENT_CHAR_RE.sub(r"\1", cleaned)
         cleaned = TEX_IGNORE_CMD_WITH_ARG_RE.sub(" ", cleaned)
         cleaned = TEX_FORMATTING_CMD_RE.sub(" ", cleaned)
         cleaned = cleaned.replace("{", " ").replace("}", " ")

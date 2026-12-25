@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from tracker.secrets import keyring_available, load_token_from_keyring, save_token_to_keyring
+
 ALL_MEASURES = ["word", "time", "page", "chapter", "scene", "line"]
 
 MEASURE_LABELS = {
@@ -248,13 +250,27 @@ class ConfigStore:
     def load_config(self) -> AppConfig:
         self.load_warning = None
         if not self.config_path.exists():
-            return AppConfig()
+            cfg = AppConfig()
+            kr_token = load_token_from_keyring()
+            if kr_token:
+                cfg.api_token = kr_token
+            return cfg
         try:
             text = self.config_path.read_text(encoding="utf-8-sig")
             data = json.loads(text)
             if not isinstance(data, dict):
                 raise ValueError("config.json must contain a JSON object")
-            return AppConfig.from_dict(data)
+            cfg = AppConfig.from_dict(data)
+            if keyring_available():
+                if cfg.api_token:
+                    # Migrate legacy plain-text token into OS keyring and strip it from config.json (R9)
+                    if save_token_to_keyring(cfg.api_token):
+                        self.save_config(cfg)
+                else:
+                    kr_token = load_token_from_keyring()
+                    if kr_token:
+                        cfg.api_token = kr_token
+            return cfg
         except Exception as exc:
             backup = self._backup_bad_file(self.config_path)
             where = f" (backed up to {backup.name})" if backup else ""
@@ -262,8 +278,13 @@ class ConfigStore:
             return AppConfig()
 
     def save_config(self, config: AppConfig) -> None:
+        data = config.to_dict()
+        # R9: store api_token in OS keyring when available and never persist it as plain text
+        if keyring_available():
+            if save_token_to_keyring(config.api_token):
+                data["api_token"] = ""
         tmp = self.config_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(config.to_dict(), indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         tmp.replace(self.config_path)
 
     def load_state(self) -> dict:
@@ -291,6 +312,22 @@ class ConfigStore:
                 out["time_remainder_sec"] = data["time_remainder_sec"]
             if isinstance(data.get("pending_entries"), list):
                 out["pending_entries"] = data["pending_entries"]
+            elif isinstance(data.get("pending"), dict):
+                # Migrate legacy v0.1.0 `pending` buckets so nothing is dropped on upgrade
+                migrated: List[dict] = []
+                for bucket in data["pending"].values():
+                    if not isinstance(bucket, dict):
+                        continue
+                    counts = bucket.get("counts", {})
+                    if not isinstance(counts, dict):
+                        continue
+                    files = bucket.get("files") or ["(migrated)"]
+                    first_file = str(files[0]) if isinstance(files, list) and files else "(migrated)"
+                    for m, c in counts.items():
+                        ci = _as_int(c, 0)
+                        if ci != 0:
+                            migrated.append({"file": first_file, "date": "", "measure": str(m), "count": ci})
+                out["pending_entries"] = migrated
             if isinstance(data.get("inflight"), list):
                 out["inflight"] = data["inflight"]
             return out

@@ -296,15 +296,21 @@ def test_m1_new_files_in_tracked_folder_are_auto_discovered(tmp_path: Path):
     ignored.write_text("Old scratch notes.", encoding="utf-8")
     engine.set_file_tracked(str(ignored), False)
 
-    # Create a brand new chapter file (small -> baseline starts at 0)
+    # Create a brand new chapter file -> R8 starts safely at current count and queues confirmation
     new_ch = folder / "ch2.tex"
     new_ch.write_text("New chapter start.", encoding="utf-8")
 
     added = engine.discover_new_files()
     assert added == 1
     assert engine.is_file_tracked(str(new_ch))
-    assert engine.get_baseline(str(new_ch))["word"] == 0
+    assert engine.get_baseline(str(new_ch))["word"] == 3
+    assert len(engine.newly_discovered) == 1
     assert not engine.is_file_tracked(str(ignored))
+
+    # User chooses 'Yes' -> existing 3 words are queued to pending
+    path, metrics = engine.newly_discovered.pop(0)
+    engine.count_existing_for_new_file(path, metrics)
+    assert engine.get_pending_summary()[0] == {"word": 3}
 
 
 def test_r1_unticked_subfolder_stays_unticked_after_discovery(tmp_path: Path):
@@ -469,5 +475,25 @@ def test_r11_paused_state_persists_across_restart(tmp_path: Path):
         clock=lambda: now[0],
     )
     assert engine2.paused is True
+
+
+def test_legacy_v010_pending_state_migrates_cleanly(tmp_path: Path):
+    store = ConfigStore(directory=tmp_path / "appdata")
+    store.state_path.write_text(
+        json.dumps(
+            {
+                "baselines": {},
+                "last_log_ts": {},
+                "pending": {
+                    "42": {"work_id": 42, "counts": {"word": 120}, "files": ["ch1.tex"]}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    client = FakeClient()
+    engine = TrackerEngine(store=store, client_factory=lambda _cfg: client)
+    assert engine.get_pending_summary()[0] == {"word": 120}
+
 
 

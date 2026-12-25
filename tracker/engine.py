@@ -66,6 +66,8 @@ class TrackerEngine:
         # Settle buffer: require (mtime, size) unchanged for one tick before measuring (H1)
         self._unsettled: Dict[str, Tuple[float, int]] = {}
         self._last_folder_scan_ts: float = 0.0
+        # R8: newly discovered non-empty files waiting for user confirmation
+        self.newly_discovered: List[Tuple[str, Dict[str, int]]] = []
         # Pending deltas stored per-file, per-date, per-measure (H2, H5, H6, M5)
         self._pending: List[PendingEntry] = []
         # Persisted inflight tallies for read-timeout/restart deduplication (H3)
@@ -374,7 +376,7 @@ class TrackerEngine:
         self.set_files_tracked_bulk(child_files, tracked)
 
     def discover_new_files(self) -> int:
-        """Scan ticked folders for newly created files not in excluded folders/files (M1, R1)."""
+        """Scan ticked folders for newly created files not in excluded folders/files (M1, R1, R8)."""
         if not self.config.tracked_folders:
             return 0
         tracked_keys = self.tracked_file_set()
@@ -391,12 +393,10 @@ class TrackerEngine:
                 tracked_keys.add(key)
                 metrics = self._measure_file(norm)
                 if metrics is not None:
-                    # Brand-new tiny files start at baseline 0 so first save counts what you wrote;
-                    # larger dropped/copied files start at current count so nothing huge is falsely logged.
-                    if metrics.get("word", 0) <= 50:
-                        self.state["baselines"][key] = {k: 0 for k in metrics}
-                    else:
-                        self.state["baselines"][key] = metrics
+                    # R8: always start at current count safely and ask the user whether to count existing words
+                    self.state["baselines"][key] = metrics
+                    if any(metrics.get(m, 0) > 0 for m in self.config.enabled_measures if m != "time"):
+                        self.newly_discovered.append((norm, dict(metrics)))
                 st = self._file_stat(norm)
                 if st is not None:
                     self.state["file_meta"][key] = {"mtime": st[0], "size": st[1]}
@@ -407,6 +407,18 @@ class TrackerEngine:
             self.save_config()
             self._persist_state()
         return added
+
+    def count_existing_for_new_file(self, path: str, metrics: Dict[str, int]) -> None:
+        """R8: user opted to count the words already inside a newly discovered file."""
+        tally_date = self.today_fn()
+        for measure in self.config.enabled_measures:
+            if measure == "time":
+                continue
+            val = metrics.get(measure, 0)
+            if val > 0:
+                self._add_pending(path, tally_date, measure, val)
+        self._persist_state()
+        self._emit("info", f"Queued existing content for {Path(path).name} ({metrics.get('word', 0)} words).")
 
     def set_files_tracked_bulk(self, paths: List[str], tracked: bool) -> None:
         """Enable or disable tracking for many files, writing state.json once at the end (L6)."""
@@ -774,43 +786,123 @@ class TrackerEngine:
             return f"Auto-logged: {preview} {SEND_ID_PREFIX}{send_id}]"
         return f"Auto-logged by TrackBear Watcher {SEND_ID_PREFIX}{send_id}]"
 
-    def _drain_inflight(self) -> bool:
-        """Attempt to send or verify previously persisted inflight tallies (H3, R2, R4, R6)."""
-        if not self._inflight:
-            return False
-        if not self.config.api_token.strip():
-            self._warn_once("no_token", "Cannot log pending changes: no TrackBear API key configured in Settings.")
-            return False
-        self._clear_warning("no_token")
-
-        client = self.client_factory(self.config)
+    def promote_due_to_inflight(self, *, force: bool = False) -> bool:
+        """Promote any due pending buckets into persisted inflight tallies WITHOUT doing network I/O (R5)."""
         now = self.clock()
-        sent_any = False
-        remaining: List[InflightTally] = []
+        interval_sec = max(60, self.config.interval_minutes * 60)
+        if force:
+            self._permanent_error_keys.clear()
+            self._retry_after_ts.clear()
+        elif "inflight" in self._permanent_error_keys or now < self._retry_after_ts.get("inflight", 0.0):
+            return False
+
+        grouped = self._group_pending_by_work()
+        promoted_any = False
+        for bkey, (work_id, entries) in list(grouped.items()):
+            if not force:
+                if bkey in self._permanent_error_keys or now < self._retry_after_ts.get(bkey, 0.0):
+                    continue
+                last_ts = self._last_log_ts.get(bkey)
+                if last_ts is not None and (now - last_ts) < interval_sec:
+                    continue
+            if work_id is None:
+                self._warn_once(
+                    "no_project",
+                    "Pending changes waiting: assign a TrackBear project in Settings or the Inspector.",
+                )
+                continue
+            self._clear_warning("no_project")
+            if not self.config.api_token.strip():
+                self._warn_once(
+                    "no_token",
+                    "Cannot log pending changes: no TrackBear API key configured in Settings.",
+                )
+                continue
+            self._clear_warning("no_token")
+
+            agg: Dict[Tuple[str, str], int] = {}
+            files_map: Dict[Tuple[str, str], Set[str]] = {}
+            tags_map: Dict[Tuple[str, str], Set[str]] = {}
+            sources_map: Dict[Tuple[str, str], List[dict]] = {}
+            for entry in entries:
+                dm = (entry.date, entry.measure)
+                agg[dm] = agg.get(dm, 0) + entry.count
+                files_map.setdefault(dm, set()).add(Path(entry.file).name)
+                rule = self.config.get_rule_for_path(entry.file)
+                tags_map.setdefault(dm, set()).update(rule.tags)
+                sources_map.setdefault(dm, []).append(
+                    {"file": entry.file, "date": entry.date, "measure": entry.measure, "count": entry.count}
+                )
+
+            promoted_ids = {id(e) for e in entries}
+            self._pending = [e for e in self._pending if id(e) not in promoted_ids]
+            for (tally_date, measure), total in agg.items():
+                if total == 0:
+                    continue
+                send_id = uuid.uuid4().hex[:8]
+                note = self._build_note(files_map[(tally_date, measure)], send_id)
+                self._inflight.append(
+                    InflightTally(
+                        send_id=send_id,
+                        work_id=work_id,
+                        date=tally_date,
+                        measure=measure,
+                        count=total,
+                        note=note,
+                        tags=sorted(tags_map[(tally_date, measure)]),
+                        needs_verify=False,
+                        sources=sources_map[(tally_date, measure)],
+                    )
+                )
+            promoted_any = True
+
+        if promoted_any:
+            self._persist_state()
+        return bool(self._inflight)
+
+    def snapshot_inflight(self) -> List[InflightTally]:
+        """Return a shallow copy of current inflight tallies for a background HTTP worker (R5)."""
+        return [
+            InflightTally(
+                send_id=t.send_id,
+                work_id=t.work_id,
+                date=t.date,
+                measure=t.measure,
+                count=t.count,
+                note=t.note,
+                tags=list(t.tags),
+                needs_verify=t.needs_verify,
+                sources=list(t.sources),
+            )
+            for t in self._inflight
+        ]
+
+    def execute_inflight_batch(self, batch: List[InflightTally]) -> dict:
+        """Pure network step safe to run on a worker thread (R5). Does not mutate engine state."""
+        client = self.client_factory(self.config)
+        completed_ids: Set[str] = set()
+        verified_ids: Set[str] = set()
+        return_to_pending_ids: Set[str] = set()
+        ambiguous_ids: Set[str] = set()
+        logs: List[Tuple[str, str]] = []
         failed_err: Optional[TrackBearAPIError] = None
 
-        for idx, tally in enumerate(self._inflight):
+        for tally in batch:
             marker = f"{SEND_ID_PREFIX}{tally.send_id}]"
             if tally.needs_verify:
                 try:
                     existing = client.list_tallies(work_id=tally.work_id, tally_date=tally.date)
                     if any(marker in str(t.get("note") or "") for t in existing):
-                        self._emit("info", f"Verified tally {marker} already recorded on TrackBear.")
-                        sent_any = True
+                        logs.append(("info", f"Verified tally {marker} already recorded on TrackBear."))
+                        verified_ids.add(tally.send_id)
+                        completed_ids.add(tally.send_id)
                         continue
-                    # Confirmed never arrived: return source entries to pending if we have them (R6)
                     if tally.sources:
-                        for src in tally.sources:
-                            self._add_pending(
-                                str(src["file"]),
-                                str(src.get("date") or tally.date),
-                                str(src.get("measure") or tally.measure),
-                                int(src.get("count", 0)),
-                            )
+                        return_to_pending_ids.add(tally.send_id)
+                        completed_ids.add(tally.send_id)
                         continue
                 except TrackBearAPIError as exc:
                     failed_err = exc
-                    remaining.extend(self._inflight[idx:])
                     break
 
             try:
@@ -823,21 +915,58 @@ class TrackerEngine:
                     tags=tally.tags,
                     set_total=False,
                 )
-                sent_any = True
-                self._last_log_ts[self._bucket_key(tally.work_id)] = now
-                self._emit("sync", f"Logged {tally.count:+d} {tally.measure} to project #{tally.work_id} ({tally.date})")
+                completed_ids.add(tally.send_id)
+                logs.append(
+                    ("sync", f"Logged {tally.count:+d} {tally.measure} to project #{tally.work_id} ({tally.date})")
+                )
             except TrackBearAPIError as exc:
-                # R4: any ambiguous error (dropped connection, read timeout, 5xx) must verify before retrying
                 if exc.is_ambiguous:
-                    tally.needs_verify = True
+                    ambiguous_ids.add(tally.send_id)
                 failed_err = exc
-                remaining.extend(self._inflight[idx:])
-                # R2: stop at the first failure so we don't hammer TrackBear
                 break
+
+        return {
+            "completed_ids": completed_ids,
+            "verified_ids": verified_ids,
+            "return_to_pending_ids": return_to_pending_ids,
+            "ambiguous_ids": ambiguous_ids,
+            "logs": logs,
+            "failed_err": failed_err,
+        }
+
+    def apply_inflight_result(self, result: dict) -> bool:
+        """Apply worker-thread results strictly on the main thread (R5)."""
+        now = self.clock()
+        completed_ids: Set[str] = result["completed_ids"]
+        return_to_pending_ids: Set[str] = result["return_to_pending_ids"]
+        ambiguous_ids: Set[str] = result["ambiguous_ids"]
+        failed_err: Optional[TrackBearAPIError] = result["failed_err"]
+
+        for level, msg in result["logs"]:
+            self._emit(level, msg)
+
+        sent_any = False
+        remaining: List[InflightTally] = []
+        for tally in self._inflight:
+            if tally.send_id in ambiguous_ids:
+                tally.needs_verify = True
+            if tally.send_id in completed_ids:
+                sent_any = True
+                if tally.send_id in return_to_pending_ids and tally.sources:
+                    for src in tally.sources:
+                        self._add_pending(
+                            str(src["file"]),
+                            str(src.get("date") or tally.date),
+                            str(src.get("measure") or tally.measure),
+                            int(src.get("count", 0)),
+                        )
+                else:
+                    self._last_log_ts[self._bucket_key(tally.work_id)] = now
+            else:
+                remaining.append(tally)
 
         self._inflight = remaining
         if failed_err is not None:
-            # R2: increase retry backoff once per drain attempt
             self._handle_send_error("inflight", failed_err, now)
         elif not remaining:
             self._permanent_error_keys.discard("inflight")
@@ -845,6 +974,17 @@ class TrackerEngine:
             self._retry_after_ts.pop("inflight", None)
         self._persist_state()
         return sent_any
+
+    def _drain_inflight(self) -> bool:
+        """Synchronous wrapper around execute_inflight_batch for tests & clean shutdown."""
+        if not self._inflight:
+            return False
+        if not self.config.api_token.strip():
+            self._warn_once("no_token", "Cannot log pending changes: no TrackBear API key configured in Settings.")
+            return False
+        self._clear_warning("no_token")
+        result = self.execute_inflight_batch(self.snapshot_inflight())
+        return self.apply_inflight_result(result)
 
     def _handle_send_error(self, key: str, exc: TrackBearAPIError, now: float) -> None:
         self._emit("error", f"Failed to log: {exc}")

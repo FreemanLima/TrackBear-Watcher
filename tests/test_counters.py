@@ -107,3 +107,8 @@ def test_r12_latex_linebreak_math_and_markdown_two_prices():
     md = "The coffee costs $5 and the sandwich costs $10 today."
     assert count_text_metrics(md, ".md")["word"] == 10
 
+
+def test_latex_accents_do_not_split_words():
+    assert count_text_metrics(r"caf\'e a\c{c}\~ao", ".tex")["word"] == 2
+
+
