@@ -529,7 +529,7 @@ class MainWindow(QMainWindow):
 
         if is_dir:
             self._set_descendant_checks(item, Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
-            self.engine.set_files_tracked_bulk(files, checked)
+            self.engine.set_folder_tracked(str(item.data(0, ROLE_PATH)), checked, files)
         else:
             self.engine.set_file_tracked(files[0], checked, baseline_now=True)
             baseline = self.engine.get_baseline(files[0])

@@ -276,3 +276,33 @@ def test_m2_corrupt_config_is_backed_up_not_silently_lost(tmp_path: Path):
     cfg2 = store.load_config()
     assert cfg2.api_token == "abc"
     assert cfg2.interval_minutes == 15
+
+
+def test_m1_new_files_in_tracked_folder_are_auto_discovered(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+
+    folder = tmp_path / "thesis"
+    folder.mkdir()
+    existing = folder / "ch1.tex"
+    existing.write_text("Existing chapter text.", encoding="utf-8")
+
+    engine.config.root_folders.append(str(folder))
+    engine.set_folder_tracked(str(folder), True, [str(existing)])
+
+    # Explicitly uncheck one file -> must stay excluded even after discovery
+    ignored = folder / "scratch.md"
+    ignored.write_text("Old scratch notes.", encoding="utf-8")
+    engine.set_file_tracked(str(ignored), False)
+
+    # Create a brand new chapter file (small -> baseline starts at 0)
+    new_ch = folder / "ch2.tex"
+    new_ch.write_text("New chapter start.", encoding="utf-8")
+
+    added = engine.discover_new_files()
+    assert added == 1
+    assert engine.is_file_tracked(str(new_ch))
+    assert engine.get_baseline(str(new_ch))["word"] == 0
+    assert not engine.is_file_tracked(str(ignored))
+

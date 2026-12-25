@@ -112,6 +112,8 @@ class AppConfig:
     extensions: List[str] = field(default_factory=lambda: list(DEFAULT_EXTENSIONS))
     ignore_patterns: List[str] = field(default_factory=lambda: list(DEFAULT_IGNORE_PATTERNS))
     root_folders: List[str] = field(default_factory=list)
+    tracked_folders: List[str] = field(default_factory=list)
+    excluded_files: List[str] = field(default_factory=list)
     tracked_files: List[str] = field(default_factory=list)
     path_rules: Dict[str, dict] = field(default_factory=dict)
     theme: str = "dark"
@@ -143,6 +145,8 @@ class AppConfig:
         cfg.extensions = _as_str_list(data.get("extensions"), DEFAULT_EXTENSIONS) or list(DEFAULT_EXTENSIONS)
         cfg.ignore_patterns = _as_str_list(data.get("ignore_patterns"), DEFAULT_IGNORE_PATTERNS)
         cfg.root_folders = _as_str_list(data.get("root_folders"), [])
+        cfg.tracked_folders = _as_str_list(data.get("tracked_folders"), [])
+        cfg.excluded_files = _as_str_list(data.get("excluded_files"), [])
         cfg.tracked_files = _as_str_list(data.get("tracked_files"), [])
 
         raw_rules = data.get("path_rules")

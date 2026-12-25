@@ -1,0 +1,42 @@
+name: Build and Release Windows Zip
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: pytest -v
+
+      - name: Build Windows zip
+        run: python build_exe.py
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist\TrackBearWatcher-*-windows.zip | Select-Object -First 1
+          $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash
+          "$hash  $($zip.Name)" | Out-File -Encoding ascii "$($zip.FullName).sha256"
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/TrackBearWatcher-*-windows.zip
+            dist/TrackBearWatcher-*-windows.zip.sha256

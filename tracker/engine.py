@@ -64,6 +64,7 @@ class TrackerEngine:
 
         # Settle buffer: require (mtime, size) unchanged for one tick before measuring (H1)
         self._unsettled: Dict[str, Tuple[float, int]] = {}
+        self._last_folder_scan_ts: float = 0.0
         # Pending deltas stored per-file, per-date, per-measure (H2, H5, H6, M5)
         self._pending: List[PendingEntry] = []
         # Persisted inflight tallies for read-timeout/restart deduplication (H3)
@@ -278,18 +279,85 @@ class TrackerEngine:
         if tracked:
             if key not in existing_map:
                 self.config.tracked_files.append(norm)
+            self.config.excluded_files = [
+                p for p in self.config.excluded_files if self._norm_key(p) != key
+            ]
             if baseline_now or key not in self.state["baselines"]:
                 self.rebaseline_file(norm, silent=True)
         else:
             self.config.tracked_files = [
                 p for p in self.config.tracked_files if self._norm_key(p) != key
             ]
+            excluded_keys = {self._norm_key(p) for p in self.config.excluded_files}
+            if key not in excluded_keys:
+                self.config.excluded_files.append(norm)
             self._remove_pending_for_file(key)
             self._unsettled.pop(key, None)
             self.state["file_meta"].pop(key, None)
 
         self.save_config()
         self._persist_state()
+
+    def set_folder_tracked(self, folder_path: str, tracked: bool, child_files: List[str]) -> None:
+        """Mark a folder as tracked/untracked so newly created files inside it are auto-discovered (M1)."""
+        norm_dir = self._norm(folder_path)
+        dir_key = self._norm_key(norm_dir)
+        prefix = dir_key.rstrip(os.sep) + os.sep
+
+        if tracked:
+            if dir_key not in {self._norm_key(d) for d in self.config.tracked_folders}:
+                self.config.tracked_folders.append(norm_dir)
+            # Clear explicit exclusions under this folder
+            self.config.excluded_files = [
+                p for p in self.config.excluded_files
+                if not (self._norm_key(p) == dir_key or self._norm_key(p).startswith(prefix))
+            ]
+        else:
+            self.config.tracked_folders = [
+                d for d in self.config.tracked_folders
+                if not (self._norm_key(d) == dir_key or self._norm_key(d).startswith(prefix))
+            ]
+            self.config.excluded_files = [
+                p for p in self.config.excluded_files
+                if not (self._norm_key(p) == dir_key or self._norm_key(p).startswith(prefix))
+            ]
+
+        self.set_files_tracked_bulk(child_files, tracked)
+
+    def discover_new_files(self) -> int:
+        """Scan ticked folders for newly created files not explicitly excluded (M1)."""
+        if not self.config.tracked_folders:
+            return 0
+        tracked_keys = self.tracked_file_set()
+        excluded_keys = {self._norm_key(p) for p in self.config.excluded_files}
+        added = 0
+
+        for folder in list(self.config.tracked_folders):
+            for fpath in self.scan_folder(folder):
+                norm = self._norm(str(fpath))
+                key = self._norm_key(norm)
+                if key in tracked_keys or key in excluded_keys:
+                    continue
+                self.config.tracked_files.append(norm)
+                tracked_keys.add(key)
+                metrics = self._measure_file(norm)
+                if metrics is not None:
+                    # Brand-new tiny files start at baseline 0 so first save counts what you wrote;
+                    # larger dropped/copied files start at current count so nothing huge is falsely logged.
+                    if metrics.get("word", 0) <= 50:
+                        self.state["baselines"][key] = {k: 0 for k in metrics}
+                    else:
+                        self.state["baselines"][key] = metrics
+                st = self._file_stat(norm)
+                if st is not None:
+                    self.state["file_meta"][key] = {"mtime": st[0], "size": st[1]}
+                self._emit("info", f"Auto-discovered new file: {fpath.name}")
+                added += 1
+
+        if added:
+            self.save_config()
+            self._persist_state()
+        return added
 
     def set_files_tracked_bulk(self, paths: List[str], tracked: bool) -> None:
         """Enable or disable tracking for many files, writing state.json once at the end (L6)."""
@@ -342,6 +410,14 @@ class TrackerEngine:
         self.config.tracked_files = kept
         self.config.root_folders = [
             r for r in self.config.root_folders if self._norm_key(r) != root_key
+        ]
+        self.config.tracked_folders = [
+            d for d in self.config.tracked_folders
+            if not (self._norm_key(d) == root_key or self._norm_key(d).startswith(prefix))
+        ]
+        self.config.excluded_files = [
+            p for p in self.config.excluded_files
+            if not (self._norm_key(p) == root_key or self._norm_key(p).startswith(prefix))
         ]
         self.save_config()
         self._persist_state()
@@ -576,10 +652,13 @@ class TrackerEngine:
         return grouped
 
     def tick(self) -> List[str]:
-        """Run periodic check: detect saves, retry inflight, and flush due buckets."""
+        """Run periodic check: discover new files (every 60s), detect saves, retry inflight, and flush due buckets."""
+        now = self.clock()
+        if not self.paused and (now - self._last_folder_scan_ts) >= 60.0:
+            self._last_folder_scan_ts = now
+            self.discover_new_files()
         self.check_for_changes(require_settle=True)
         flushed: List[str] = []
-        now = self.clock()
         interval_sec = max(60, self.config.interval_minutes * 60)
 
         if self._inflight and "inflight" not in self._permanent_error_keys:

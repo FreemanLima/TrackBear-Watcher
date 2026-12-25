@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QObject, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -27,6 +27,32 @@ from tracker.trackbear_api import TrackBearAPIError
 from tracker.ui.help_banner import HelpBanner
 
 
+class _ConnectWorker(QObject):
+    finished = Signal(bool, str, list, list)
+
+    def __init__(self, client_factory, config) -> None:
+        super().__init__()
+        self._client_factory = client_factory
+        self._config = config
+
+    def run(self) -> None:
+        client = self._client_factory(self._config)
+        ok, msg = client.ping_token()
+        if not ok:
+            self.finished.emit(False, msg, [], [])
+            return
+        try:
+            projects = client.list_projects()
+            tags: list = []
+            try:
+                tags = client.list_tags()
+            except TrackBearAPIError:
+                pass
+            self.finished.emit(True, msg, projects, tags)
+        except TrackBearAPIError as exc:
+            self.finished.emit(False, str(exc), [], [])
+
+
 class SettingsTab(QWidget):
     settings_saved = Signal()
     theme_changed = Signal(str)
@@ -35,6 +61,8 @@ class SettingsTab(QWidget):
         super().__init__(parent)
         self.engine = engine
         self._measure_boxes: dict[str, QCheckBox] = {}
+        self._connect_thread: QThread | None = None
+        self._connect_worker: _ConnectWorker | None = None
         self._build_ui()
         self.load_from_config()
 
@@ -230,30 +258,50 @@ class SettingsTab(QWidget):
         if not token:
             self.conn_status.setText("Please enter your API key first.")
             return
+        if self._connect_thread is not None and self._connect_thread.isRunning():
+            return
+
         self.engine.config.api_token = token
         self.engine.save_config()
-        client = self.engine.client_factory(self.engine.config)
-        ok, msg = client.ping_token()
+
+        self.test_btn.setEnabled(False)
+        self.conn_status.setText("Connecting to TrackBear…")
+
+        # M3: run API connection test off the UI thread so the window never freezes
+        thread = QThread(self)
+        worker = _ConnectWorker(self.engine.client_factory, self.engine.config)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_connect_finished)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._clear_connect_thread)
+
+        self._connect_thread = thread
+        self._connect_worker = worker
+        thread.start()
+
+    def _clear_connect_thread(self) -> None:
+        self._connect_thread = None
+        self._connect_worker = None
+
+    def _on_connect_finished(self, ok: bool, msg: str, projects: list, tags: list) -> None:
+        self.test_btn.setEnabled(True)
         if not ok:
             self.conn_status.setText(msg)
             QMessageBox.warning(self, "Connection Failed", msg)
             return
 
-        try:
-            projects = client.list_projects()
-            self.engine.config.cached_projects = projects
-            try:
-                self.engine.config.cached_tags = client.list_tags()
-            except TrackBearAPIError:
-                pass
-            self.engine.save_config()
-            self.refresh_project_dropdown()
-            self.conn_status.setText(f"{msg} ({len(projects)} projects loaded)")
-            self.engine.on_log("sync", f"Connected to TrackBear ({len(projects)} projects loaded).")
-            self.settings_saved.emit()
-        except TrackBearAPIError as exc:
-            self.conn_status.setText(str(exc))
-            QMessageBox.warning(self, "Failed to Fetch Projects", str(exc))
+        self.engine.config.cached_projects = projects
+        if tags:
+            self.engine.config.cached_tags = tags
+        self.engine.save_config()
+        self.engine.reset_error_state()
+        self.refresh_project_dropdown()
+        self.conn_status.setText(f"{msg} ({len(projects)} projects loaded)")
+        self.engine.on_log("sync", f"Connected to TrackBear ({len(projects)} projects loaded).")
+        self.settings_saved.emit()
 
     def save_to_config(self) -> None:
         # Validate BEFORE mutating engine.config (M8)
