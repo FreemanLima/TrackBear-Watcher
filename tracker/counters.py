@@ -55,8 +55,8 @@ TEX_IGNORE_CMD_WITH_ARG_RE = re.compile(
 TEX_CHAPTER_RE = re.compile(r"\\chapter\*?\s*(?:\[[^\]]*\])?\{")
 TEX_SECTION_RE = re.compile(r"\\section\*?\s*(?:\[[^\]]*\])?\{")
 TEX_FORMATTING_CMD_RE = re.compile(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?")
-# Unwrap LaTeX accent commands so `caf\'e` -> `cafe` and `a\c{c}\~ao` -> `acao` (1 word each)
-TEX_ACCENT_BRACE_RE = re.compile(r"\\(?:['`^\"~=.]|[uvHcdbkr])\{([a-zA-Z])\}")
+# Unwrap LaTeX accent commands including \i/\j so `caf\'e`, `a\c{c}\~ao`, `sa\'{\i}da` count as 1 word each
+TEX_ACCENT_BRACE_RE = re.compile(r"\\(?:['`^\"~=.]|[uvHcdbkr])\{\\?([a-zA-Z])\}")
 TEX_ACCENT_CHAR_RE = re.compile(r"\\['`^\"~=.]\s*([a-zA-Z])")
 # Handle \\% (line break followed by comment) cleanly
 TEX_COMMENT_LINE_RE = re.compile(r"(?<!\\)((?:\\\\)*)%.*$", re.MULTILINE)

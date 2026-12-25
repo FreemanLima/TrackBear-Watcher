@@ -10,7 +10,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from tracker.secrets import keyring_available, load_token_from_keyring, save_token_to_keyring
+from tracker.secrets import (
+    delete_token_from_keyring,
+    keyring_available,
+    load_token_from_keyring,
+    save_token_to_keyring,
+)
 
 ALL_MEASURES = ["word", "time", "page", "chapter", "scene", "line"]
 
@@ -275,13 +280,25 @@ class ConfigStore:
             backup = self._backup_bad_file(self.config_path)
             where = f" (backed up to {backup.name})" if backup else ""
             self.load_warning = f"Could not read config.json: {exc}{where}. Using defaults."
-            return AppConfig()
+            cfg = AppConfig()
+            # S3: still recover the saved API key from the OS keyring when config.json is damaged
+            kr_token = load_token_from_keyring()
+            if kr_token:
+                cfg.api_token = kr_token
+            return cfg
 
-    def save_config(self, config: AppConfig) -> None:
+    def save_config(self, config: AppConfig, *, clear_token: bool = False) -> None:
         data = config.to_dict()
-        # R9: store api_token in OS keyring when available and never persist it as plain text
+        # R9 & S3: store non-empty api_token in OS keyring; only delete if user explicitly cleared it
         if keyring_available():
-            if save_token_to_keyring(config.api_token):
+            if config.api_token:
+                if save_token_to_keyring(config.api_token):
+                    data["api_token"] = ""
+            elif clear_token:
+                delete_token_from_keyring()
+                data["api_token"] = ""
+            else:
+                # Never overwrite/delete keyring entry on an unintended empty in-memory token
                 data["api_token"] = ""
         tmp = self.config_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")

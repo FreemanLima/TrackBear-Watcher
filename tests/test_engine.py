@@ -64,6 +64,9 @@ def test_baseline_prevents_logging_existing_content(tmp_path: Path):
 
     doc.write_text("One two three four five six seven eight.", encoding="utf-8")
     assert engine.handle_file_saved(str(doc)) is True
+    # S1: handle_file_saved only queues pending; tick() sends due words
+    assert client.calls == []
+    engine.tick()
     assert len(client.calls) == 1
     assert client.calls[0]["count"] == 3
     assert client.calls[0]["work_id"] == 42
@@ -80,12 +83,14 @@ def test_hybrid_throttle_queues_then_flushes_at_interval(tmp_path: Path):
 
     doc.write_text("Start text plus three words.", encoding="utf-8")
     engine.handle_file_saved(str(doc))
+    engine.tick()
     assert len(client.calls) == 1
     assert client.calls[0]["count"] == 3
 
     now[0] = 1200.0
     doc.write_text("Start text plus three words and two.", encoding="utf-8")
     engine.handle_file_saved(str(doc))
+    engine.tick()
     assert len(client.calls) == 1
 
     totals, rem = engine.get_pending_summary()
@@ -130,9 +135,10 @@ def test_h2_rebaseline_clears_pending_and_resume_rebaselines(tmp_path: Path):
     doc.write_text("Start.", encoding="utf-8")
     engine.set_file_tracked(str(doc), True, baseline_now=True)
 
-    # First save logs immediately so next save queues
+    # First save logs immediately via tick so next save queues
     doc.write_text("Start one.", encoding="utf-8")
     engine.handle_file_saved(str(doc))
+    engine.tick()
     assert len(client.calls) == 1
 
     # Paste 10 words inside throttle window -> pending
@@ -172,6 +178,7 @@ def test_h3_read_timeout_verifies_before_resending(tmp_path: Path):
     client.create_tally = timeout_after_save
     doc.write_text("Alpha beta gamma delta.", encoding="utf-8")
     engine.handle_file_saved(str(doc))
+    engine.tick()
     assert len(client.calls) == 1
 
     # Advance past retry backoff -> tick checks GET /tally, sees marker, does NOT resend!
@@ -195,6 +202,7 @@ def test_h5_time_only_steady_saves_and_offline_cap(tmp_path: Path):
     # First save logs +1 min even with no word delta
     doc.write_text("Hello world.", encoding="utf-8")
     engine.handle_file_saved(str(doc))
+    engine.tick()
     assert len(client.calls) == 1
     assert client.calls[0]["measure"] == "time"
     assert client.calls[0]["count"] == 1
@@ -203,6 +211,7 @@ def test_h5_time_only_steady_saves_and_offline_cap(tmp_path: Path):
     now[0] = 1000.0 + 8 * 3600
     doc.write_text("Hello world!", encoding="utf-8")
     engine.handle_file_saved(str(doc))
+    engine.tick()
     assert len(client.calls) == 2
     assert client.calls[1]["count"] == 10
 
@@ -245,6 +254,7 @@ def test_m5_pending_words_keep_original_save_date(tmp_path: Path):
     # First save establishes last_log_ts on Dec 25
     doc.write_text("Start one.", encoding="utf-8")
     engine.handle_file_saved(str(doc))
+    engine.tick()
 
     # Queued save on Dec 25
     now[0] = 1200.0
@@ -359,6 +369,7 @@ def test_r2_failed_sends_do_not_multiply_on_repeated_saves(tmp_path: Path):
         now[0] = 1000.0 + i * 2
         doc.write_text("Start " + ("word " * i), encoding="utf-8")
         engine.handle_file_saved(str(doc))
+        engine.tick()
 
     assert attempts[0] == 1
 
@@ -407,6 +418,7 @@ def test_r4_dropped_connection_and_502_verify_before_retry(tmp_path: Path):
         client.create_tally = fail_after_accept
         doc.write_text("One two three four five.", encoding="utf-8")
         engine.handle_file_saved(str(doc))
+        engine.tick()
         assert len(client.calls) == 1
 
         now[0] = 1200.0
@@ -427,6 +439,7 @@ def test_r6_rebaseline_after_failed_send_removes_those_words(tmp_path: Path):
 
     doc.write_text("Start " + ("pasted " * 50), encoding="utf-8")
     engine.handle_file_saved(str(doc))
+    engine.tick()
     assert engine.get_pending_summary()[0] == {"word": 50}
 
     # Re-baseline clears those unsent words even though they were promoted to inflight
@@ -443,9 +456,10 @@ def test_r7_rebaseline_all_keeps_pending_and_marks_unreadable(tmp_path: Path):
     doc.write_text("Alpha beta.", encoding="utf-8")
     engine.set_file_tracked(str(doc), True, baseline_now=True)
 
-    # First save sends immediately so next save queues as pending
+    # First save sends immediately via tick so next save queues as pending
     doc.write_text("Alpha beta gamma.", encoding="utf-8")
     engine.handle_file_saved(str(doc))
+    engine.tick()
 
     now[0] = 1100.0
     doc.write_text("Alpha beta gamma delta epsilon.", encoding="utf-8")
@@ -494,6 +508,117 @@ def test_legacy_v010_pending_state_migrates_cleanly(tmp_path: Path):
     client = FakeClient()
     engine = TrackerEngine(store=store, client_factory=lambda _cfg: client)
     assert engine.get_pending_summary()[0] == {"word": 120}
+
+
+def test_s3_damaged_config_and_empty_save_never_delete_keyring_key(tmp_path: Path, monkeypatch):
+    stored = {"token": "REAL_SECRET_KEY"}
+    monkeypatch.setattr("tracker.config.keyring_available", lambda: True)
+    monkeypatch.setattr("tracker.config.load_token_from_keyring", lambda: stored["token"])
+    monkeypatch.setattr("tracker.config.save_token_to_keyring", lambda tok: stored.__setitem__("token", tok) or True)
+    monkeypatch.setattr("tracker.config.delete_token_from_keyring", lambda: stored.__setitem__("token", "") or True)
+
+    store = ConfigStore(directory=tmp_path / "appdata")
+    store.config_path.write_text("{ broken json", encoding="utf-8")
+    cfg = store.load_config()
+    assert cfg.api_token == "REAL_SECRET_KEY"
+
+    # Saving an empty in-memory token without clear_token=True MUST NOT delete the keyring key
+    cfg.api_token = ""
+    store.save_config(cfg, clear_token=False)
+    assert stored["token"] == "REAL_SECRET_KEY"
+
+    # Explicit clear_token=True removes it
+    store.save_config(cfg, clear_token=True)
+    assert stored["token"] == ""
+
+
+def test_s4_ticked_subfolder_inside_unticked_parent_discovers_new_files(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+
+    root = tmp_path / "vault"
+    sub = root / "thesis"
+    sub.mkdir(parents=True)
+    f_root = root / "random.md"
+    f_root.write_text("Random.", encoding="utf-8")
+    f_sub = sub / "ch1.tex"
+    f_sub.write_text("Chapter one.", encoding="utf-8")
+
+    engine.config.root_folders.append(str(root))
+    engine.set_folder_tracked(str(root), False, [str(f_root), str(f_sub)])
+    engine.set_folder_tracked(str(sub), True, [str(f_sub)])
+
+    new_ch = sub / "ch2.tex"
+    new_ch.write_text("Chapter two.", encoding="utf-8")
+    assert engine.discover_new_files() == 1
+    assert engine.is_file_tracked(str(new_ch))
+    assert not engine.is_file_tracked(str(f_root))
+
+
+def test_s6_rejected_key_returns_entries_to_pending_for_project_redirect(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    client.next_error = TrackBearAPIError("Unauthorized", status_code=401)
+    engine = _make_engine(tmp_path, now, client)
+
+    doc = tmp_path / "redirect.md"
+    doc.write_text("Start.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    doc.write_text("Start one two three.", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+    engine.tick()
+    assert len(client.calls) == 0
+
+    # User changes project and clicks Log Now -> words go to project #99, not old #42!
+    engine.config.default_work_id = 99
+    engine.flush_all()
+    assert len(client.calls) == 1
+    assert client.calls[0]["work_id"] == 99
+    assert client.calls[0]["count"] == 3
+
+
+def test_s8_hour_of_5xx_errors_backs_off_exponentially(tmp_path: Path):
+    now = [1000.0]
+    attempts = [0]
+    client = FakeClient()
+
+    def fail_503(**kwargs):
+        attempts[0] += 1
+        raise TrackBearAPIError("Unavailable", status_code=503, is_ambiguous=True)
+
+    client.create_tally = fail_503
+    engine = _make_engine(tmp_path, now, client)
+
+    doc = tmp_path / "retry.md"
+    doc.write_text("Start.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+    doc.write_text("Start one two.", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+
+    # Simulate 1 hour of ticks every 30s -> exponential backoff keeps attempts small (<= 10)
+    for step in range(120):
+        now[0] = 1000.0 + step * 30
+        engine.tick()
+
+    assert attempts[0] <= 10
+
+
+def test_s1_handle_file_saved_never_sends_synchronously(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+
+    doc = tmp_path / "async.md"
+    doc.write_text("Start.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    doc.write_text("Start one two three.", encoding="utf-8")
+    assert engine.handle_file_saved(str(doc)) is True
+    assert client.calls == []
+    assert engine.get_pending_summary()[0] == {"word": 3}
+
 
 
 

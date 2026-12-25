@@ -127,7 +127,11 @@ class TrackBearClient:
         try:
             return resp.json()
         except ValueError as exc:
-            raise TrackBearAPIError(f"Invalid JSON response from TrackBear: {exc}") from exc
+            # S10: HTTP succeeded, so the tally may already be stored on TrackBear
+            raise TrackBearAPIError(
+                f"Invalid JSON response from TrackBear: {exc}",
+                is_ambiguous=True,
+            ) from exc
 
     @staticmethod
     def _unwrap_data(payload: dict | list) -> dict | list:

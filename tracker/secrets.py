@@ -1,4 +1,4 @@
-"""Optional OS credential store wrapper (M4).
+"""Optional OS credential store wrapper (M4, S3).
 
 Uses Windows Credential Manager / macOS Keychain / SecretService when `keyring`
 is installed, and falls back gracefully to config.json otherwise.
@@ -33,18 +33,29 @@ def load_token_from_keyring() -> Optional[str]:
 
 
 def save_token_to_keyring(token: str) -> bool:
+    """Save a non-empty token to the OS keyring. Never deletes when given empty text (S3)."""
+    if not token or not keyring_available():
+        return False
+    try:
+        import keyring
+
+        keyring.set_password(SERVICE_NAME, ACCOUNT_NAME, token)
+        return True
+    except Exception:
+        return False
+
+
+def delete_token_from_keyring() -> bool:
+    """Explicitly remove the stored token (only call when the user clears it and saves)."""
     if not keyring_available():
         return False
     try:
         import keyring
 
-        if token:
-            keyring.set_password(SERVICE_NAME, ACCOUNT_NAME, token)
-        else:
-            try:
-                keyring.delete_password(SERVICE_NAME, ACCOUNT_NAME)
-            except Exception:
-                pass
+        try:
+            keyring.delete_password(SERVICE_NAME, ACCOUNT_NAME)
+        except Exception:
+            pass
         return True
     except Exception:
         return False

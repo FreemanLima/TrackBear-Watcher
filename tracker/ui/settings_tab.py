@@ -36,12 +36,12 @@ class _ConnectWorker(QObject):
         self._config = config
 
     def run(self) -> None:
-        client = self._client_factory(self._config)
-        ok, msg = client.ping_token()
-        if not ok:
-            self.finished.emit(False, msg, [], [])
-            return
         try:
+            client = self._client_factory(self._config)
+            ok, msg = client.ping_token()
+            if not ok:
+                self.finished.emit(False, msg, [], [])
+                return
             projects = client.list_projects()
             tags: list = []
             try:
@@ -51,6 +51,9 @@ class _ConnectWorker(QObject):
             self.finished.emit(True, msg, projects, tags)
         except TrackBearAPIError as exc:
             self.finished.emit(False, str(exc), [], [])
+        except Exception as exc:
+            # S9: always emit finished even on unexpected errors (e.g. non-Latin-1 chars in token)
+            self.finished.emit(False, f"Unexpected error: {exc}", [], [])
 
 
 class SettingsTab(QWidget):
@@ -319,11 +322,13 @@ class SettingsTab(QWidget):
                 exts.append(e)
 
         cfg = self.engine.config
+        old_token = cfg.api_token
         old_theme = cfg.theme
         old_strip_cmds = cfg.strip_latex_commands
         old_strip_math = cfg.strip_latex_math
 
-        cfg.api_token = self.token_edit.text().strip()
+        new_token = self.token_edit.text().strip()
+        cfg.api_token = new_token
         cfg.default_work_id = self.default_project_combo.currentData()
         cfg.default_tags = [t.strip() for t in self.default_tags_edit.text().split(",") if t.strip()]
         cfg.interval_minutes = self.interval_spin.value()
@@ -337,7 +342,9 @@ class SettingsTab(QWidget):
         cfg.include_filenames_in_notes = self.include_filenames_cb.isChecked()
         cfg.theme = self.theme_combo.currentData() or "dark"
 
-        self.engine.save_config()
+        # S3: only delete the OS keyring entry when the user intentionally cleared a saved key
+        clear_token = bool(old_token and not new_token)
+        self.engine.store.save_config(cfg, clear_token=clear_token)
         self.engine.reset_error_state()
 
         # H7: changing counting rules must re-baseline tracked files so no false jump is logged

@@ -109,6 +109,6 @@ def test_r12_latex_linebreak_math_and_markdown_two_prices():
 
 
 def test_latex_accents_do_not_split_words():
-    assert count_text_metrics(r"caf\'e a\c{c}\~ao", ".tex")["word"] == 2
+    assert count_text_metrics(r"caf\'e a\c{c}\~ao sa\'{\i}da", ".tex")["word"] == 3
 
 

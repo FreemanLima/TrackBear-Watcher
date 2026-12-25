@@ -12,6 +12,8 @@ from PySide6.QtGui import QAction, QCloseEvent, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -19,6 +21,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -52,10 +56,80 @@ class _FlushWorker(QObject):
         super().__init__()
         self._engine = engine
         self._batch = batch
+        self.last_result: Optional[dict] = None
 
     def run(self) -> None:
-        result = self._engine.execute_inflight_batch(self._batch)
+        try:
+            result = self._engine.execute_inflight_batch(self._batch)
+        except Exception as exc:
+            from tracker.trackbear_api import TrackBearAPIError
+
+            # S9: always emit finished even on unexpected exceptions
+            result = {
+                "completed_ids": set(),
+                "verified_ids": set(),
+                "return_to_pending_ids": set(),
+                "ambiguous_ids": {t.send_id for t in self._batch},
+                "stored_ids": set(),
+                "logs": [],
+                "failed_err": TrackBearAPIError(f"Unexpected worker error: {exc}", is_ambiguous=True),
+            }
+        self.last_result = result
         self.finished.emit(result)
+
+
+class _NewFilesDialog(QDialog):
+    """S5: single batch dialog listing all newly discovered files with checkboxes."""
+
+    def __init__(self, items: List[tuple[str, dict]], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("New Files Found")
+        self.setMinimumWidth(460)
+        self._items = items
+
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            f"Found {len(items)} new non-empty file(s) inside tracked folders.\n"
+            "Check any files whose existing words should be counted as newly written "
+            "(leave unchecked if pasted or imported):"
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        self.list_widget = QListWidget()
+        for path, metrics in items:
+            words = metrics.get("word", 0)
+            li = QListWidgetItem(f"{Path(path).name} ({words} words)  —  {Path(path).parent}")
+            li.setFlags(li.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            li.setCheckState(Qt.CheckState.Unchecked)
+            self.list_widget.addItem(li)
+        layout.addWidget(self.list_widget)
+
+        btn_row = QHBoxLayout()
+        sel_all = QPushButton("Select All")
+        sel_none = QPushButton("Select None")
+        sel_all.clicked.connect(lambda: self._set_all(Qt.CheckState.Checked))
+        sel_none.clicked.connect(lambda: self._set_all(Qt.CheckState.Unchecked))
+        btn_row.addWidget(sel_all)
+        btn_row.addWidget(sel_none)
+        btn_row.addStretch(1)
+        layout.addLayout(btn_row)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Apply")
+        buttons.accepted.connect(self.accept)
+        layout.addWidget(buttons)
+
+    def _set_all(self, state: Qt.CheckState) -> None:
+        for i in range(self.list_widget.count()):
+            self.list_widget.item(i).setCheckState(state)
+
+    def selected_items(self) -> List[tuple[str, dict]]:
+        return [
+            self._items[i]
+            for i in range(self.list_widget.count())
+            if self.list_widget.item(i).checkState() == Qt.CheckState.Checked
+        ]
 
 
 class MainWindow(QMainWindow):
@@ -355,20 +429,13 @@ class MainWindow(QMainWindow):
         self.rebuild_tree()
 
     def _prompt_newly_discovered(self) -> None:
-        while self.engine.newly_discovered:
-            path, metrics = self.engine.newly_discovered.pop(0)
-            words = metrics.get("word", 0)
-            reply = QMessageBox.question(
-                self,
-                "New File Found",
-                f"A new file was found inside a tracked folder:\n\n"
-                f"{Path(path).name} ({words} words)\n\n"
-                f"Count these existing words as newly written?\n"
-                f"(Choose 'No' if this file was pasted or imported.)",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if reply == QMessageBox.StandardButton.Yes:
+        if not self.engine.newly_discovered:
+            return
+        batch = list(self.engine.newly_discovered)
+        self.engine.newly_discovered.clear()
+        dlg = _NewFilesDialog(batch, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            for path, metrics in dlg.selected_items():
                 self.engine.count_existing_for_new_file(path, metrics)
 
     def _on_tick(self) -> None:
@@ -757,8 +824,17 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _flush_once_on_exit(self) -> None:
-        if not self._flushed_on_exit and self.engine.config.auto_flush_on_exit:
-            self._flushed_on_exit = True
+        if self._flushed_on_exit:
+            return
+        self._flushed_on_exit = True
+        # S1: wait for any active background send and apply its result before flushing on exit
+        if self._flush_thread is not None and self._flush_thread.isRunning():
+            worker = self._flush_worker
+            self._flush_thread.quit()
+            self._flush_thread.wait(20000)
+            if worker is not None and worker.last_result is not None:
+                self.engine.apply_inflight_result(worker.last_result)
+        if self.engine.config.auto_flush_on_exit:
             self.engine.flush_all(check_first=True)
 
     def _quit_app(self) -> None:
