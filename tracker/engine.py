@@ -1091,6 +1091,14 @@ class TrackerEngine:
         )
         return logged, pending
 
+    def record_logged_words(self, tally_date: str, count: int) -> None:
+        """U6: record Quick Log word tallies into the display's daily total."""
+        if count == 0:
+            return
+        by_date = self.state.setdefault("logged_words_by_date", {})
+        by_date[tally_date] = int(by_date.get(tally_date, 0)) + int(count)
+        self._persist_state()
+
     def get_project_title(self, work_id: Optional[int]) -> str:
         if work_id is None:
             return "(Unassigned)"

@@ -14,7 +14,8 @@ from machine import I2C, Pin
 
 from ssd1306 import SSD1306_I2C
 
-DISPLAY_VERSION = "1.3"
+DISPLAY_VERSION = "1.4"
+last_payload = None
 
 # ── Wi-Fi & TrackBear Watcher URL ────────────────────────────────────────────
 # Tried in order: (ssid, password, stats_url)
@@ -58,6 +59,9 @@ def draw_big_text(text, x, y, scale=2):
 
 
 def draw_status(line1, line2):
+    global last_payload
+    # U2: clear last_payload so the display always redraws when the app returns
+    last_payload = None
     oled.fill(0)
     if HEIGHT <= 40:
         oled.text(line1[:9], 0, 6, 1)
@@ -148,11 +152,23 @@ def _try_connect(wlan, ssid, password, txpower=None):
     return False
 
 
+def url_for(wlan, default):
+    # U3: look up the URL matching the active SSID after soft reboot / reconnect
+    try:
+        joined = wlan.config("ssid")
+    except Exception:
+        return default
+    for entry in WIFI_NETWORKS:
+        if entry[0] == joined and len(entry) > 2:
+            return entry[2]
+    return default
+
+
 def connect_wifi(current_url=STATS_URL):
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
     if wlan.isconnected():
-        return wlan, current_url
+        return wlan, url_for(wlan, current_url)
     draw_status("WiFi", "joining")
 
     candidates = list(WIFI_NETWORKS)
@@ -182,8 +198,8 @@ def connect_wifi(current_url=STATS_URL):
 
 
 def main():
+    global last_payload
     print("TrackBear OLED v" + DISPLAY_VERSION)
-    last_payload = None
     active_url = STATS_URL
     fail_count = 0
 

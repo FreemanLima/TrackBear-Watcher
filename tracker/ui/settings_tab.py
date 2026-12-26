@@ -214,7 +214,13 @@ class SettingsTab(QWidget):
 
         self.serial_enable_cb = QCheckBox("Send today's words && goal over USB Serial")
         if not pyserial_available():
+            self.serial_enable_cb.setEnabled(False)
+            self.serial_enable_cb.setText("Send today's words && goal over USB Serial (pyserial missing)")
             self.serial_enable_cb.setToolTip("Install pyserial (`pip install pyserial`) to enable USB display output.")
+
+        oled_hint = QLabel("Display tracks the Word measure (automatic + Quick Log).")
+        oled_hint.setObjectName("Muted")
+        oled_form.addRow("", oled_hint)
 
         port_row = QHBoxLayout()
         self.serial_port_combo = QComboBox()
@@ -414,8 +420,10 @@ class SettingsTab(QWidget):
         cfg.include_filenames_in_notes = self.include_filenames_cb.isChecked()
         cfg.theme = self.theme_combo.currentData() or "dark"
         cfg.serial_enabled = self.serial_enable_cb.isChecked()
-        port_data = self.serial_port_combo.currentData()
-        cfg.serial_port = str(port_data).strip() if port_data else self.serial_port_combo.currentText().strip()
+        # U4: match item data against the visible text so unplugged/typed ports are never replaced
+        text = self.serial_port_combo.currentText().strip()
+        pidx = self.serial_port_combo.findText(text)
+        cfg.serial_port = str(self.serial_port_combo.itemData(pidx)) if pidx >= 0 else text
         cfg.daily_word_goal = self.daily_goal_spin.value()
         cfg.wifi_display_enabled = self.wifi_enable_cb.isChecked()
         cfg.wifi_display_port = self.wifi_port_spin.value()

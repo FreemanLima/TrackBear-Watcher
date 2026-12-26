@@ -1,4 +1,7 @@
-"""Minimal MicroPython SSD1306 I2C driver with 72x40 (0.42\" OLED) column offset support."""
+"""Minimal MicroPython SSD1306 I2C driver with 72x40 (0.42" OLED) column offset support.
+
+Adapted from MicroPython's official ssd1306 driver (MIT License, Copyright (c) 2016 MicroPython contributors).
+"""
 
 import framebuf
 from micropython import const

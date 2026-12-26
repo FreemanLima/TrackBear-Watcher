@@ -867,13 +867,15 @@ class MainWindow(QMainWindow):
         self._flushed_on_exit = True
         self._serial_display.close()
         self._http_display.stop()
-        # S1 & T2: wait for any active background send; if it times out, skip final send
-        # (unsent words are already persisted in state.json and verified on next startup)
+        # S1, T2 & U7: hide the window and wait for any active send thread so QThread is never destroyed while running
         if self._flush_thread is not None and self._flush_thread.isRunning():
+            self.hide()
             worker = self._flush_worker
             self._flush_thread.quit()
             finished = self._flush_thread.wait(20000)
             if not finished:
+                # Wait until the worker finishes cleanly (avoids QThread crash on exit)
+                self._flush_thread.wait()
                 return
             if worker is not None and worker.last_result is not None:
                 self.engine.apply_inflight_result(worker.last_result)

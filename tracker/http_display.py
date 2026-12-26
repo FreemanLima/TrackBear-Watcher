@@ -51,6 +51,9 @@ class HttpDisplayServer:
         provider = self._stats_provider
 
         class _Handler(BaseHTTPRequestHandler):
+            # Drop silent/idle connections after 5s so threads cannot pile up
+            timeout = 5
+
             def do_GET(self) -> None:
                 if self.path.split("?", 1)[0] not in ("/stats", "/"):
                     self.send_response(404)
@@ -84,7 +87,7 @@ class HttpDisplayServer:
         thread.start()
         self._server = server
         self._thread = thread
-        self._port = int(port)
+        self._port = int(server.server_address[1])
         return True, f"Wi-Fi display endpoint ready at http://{get_local_ip()}:{self._port}/stats"
 
     def stop(self) -> None:

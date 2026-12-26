@@ -123,6 +123,7 @@ class QuickLogDialog(QDialog):
         self.ok_btn.setEnabled(False)
         self.ok_btn.setText("Logging…")
 
+        self._last_payload = payload
         thread = QThread(self)
         worker = _QuickLogWorker(self.engine.client_factory, self.engine.config, payload)
         worker.moveToThread(thread)
@@ -140,6 +141,13 @@ class QuickLogDialog(QDialog):
         self._thread = None
         self._worker = None
 
+    def closeEvent(self, event) -> None:
+        # U7: wait for any active Quick Log request before closing the dialog
+        if self._thread is not None and self._thread.isRunning():
+            self._thread.quit()
+            self._thread.wait()
+        super().closeEvent(event)
+
     def _on_finished(self, ok: bool, err: str, is_ambiguous: bool) -> None:
         self.ok_btn.setEnabled(True)
         self.ok_btn.setText("Log Tally")
@@ -148,6 +156,16 @@ class QuickLogDialog(QDialog):
                 err = f"{err}\n\nThis may already have been saved. Please check TrackBear before trying again."
             QMessageBox.critical(self, "Log Failed", err)
             return
+
+        # U6: include Quick Log words in the display's daily total when not overwriting a total
+        if (
+            self._last_payload.get("measure") == "word"
+            and not self._last_payload.get("set_total")
+        ):
+            self.engine.record_logged_words(
+                str(self._last_payload.get("tally_date") or date.today().isoformat()),
+                int(self._last_payload.get("count") or 0),
+            )
 
         self.engine.on_log(
             "sync",

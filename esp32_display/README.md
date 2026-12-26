@@ -29,6 +29,8 @@ A tiny USB- or Wi-Fi-powered desk companion for **TrackBear Watcher** that displ
 4. Power the ESP32-C3 from any 5V USB port (monitor, wall adapter, or battery)!
 
 > `esp32_display/micropython/main.py` is listed in `.gitignore` so personal Wi-Fi credentials are never accidentally committed.
+>
+> **Network note:** The local Wi-Fi endpoint (`GET /stats`) is read-only and shares only `today`, `pending`, `goal`, and `paused` (no API key or filenames), but anyone on the same Wi-Fi network can read those four numbers—turn it off on untrusted public Wi-Fi. Windows Firewall may prompt once to allow Python on Private networks for port `8765`.
 
 ---
 
