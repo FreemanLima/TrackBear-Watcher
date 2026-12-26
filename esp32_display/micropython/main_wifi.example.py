@@ -14,7 +14,8 @@ from machine import I2C, Pin
 
 from ssd1306 import SSD1306_I2C
 
-DISPLAY_VERSION = "1.4"
+DISPLAY_VERSION = "1.5"
+OLED_SLEEP_SECONDS = 3600  # Turn OLED off after 1 hour of no change (prevents burn-in)
 last_payload = None
 
 # ── Wi-Fi & TrackBear Watcher URL ────────────────────────────────────────────
@@ -202,11 +203,15 @@ def main():
     print("TrackBear OLED v" + DISPLAY_VERSION)
     active_url = STATS_URL
     fail_count = 0
+    screen_off = False
+    last_activity_ms = time.ticks_ms()
+    oled_sleep_ms = OLED_SLEEP_SECONDS * 1000
 
     while True:
         wlan, active_url = connect_wifi(active_url)
         if not wlan.isconnected():
-            draw_status("WiFi err", "s=" + str(wlan.status()))
+            if not screen_off:
+                draw_status("WiFi err", "s=" + str(wlan.status()))
             time.sleep(5)
             continue
 
@@ -224,17 +229,22 @@ def main():
                 fail_count = 0
                 if cur != last_payload:
                     last_payload = cur
+                    last_activity_ms = time.ticks_ms()
+                    if screen_off:
+                        oled.poweron()
+                        screen_off = False
+                        print("OLED waking up")
                     print("Updated stats:", cur)
                     draw_stats(*cur)
             else:
                 fail_count += 1
                 print("HTTP error:", resp.status_code)
-                if fail_count >= 3:
+                if fail_count >= 3 and not screen_off:
                     draw_status("App", "HTTP {}".format(resp.status_code))
         except Exception as exc:
             fail_count += 1
             print("Fetch error ({}/3):".format(fail_count), exc)
-            if fail_count >= 3:
+            if fail_count >= 3 and not screen_off:
                 draw_status("Bear", "no app")
         finally:
             if resp is not None:
@@ -243,6 +253,11 @@ def main():
                 except Exception:
                     pass
             gc.collect()
+
+        if not screen_off and time.ticks_diff(time.ticks_ms(), last_activity_ms) >= oled_sleep_ms:
+            oled.poweroff()
+            screen_off = True
+            print("OLED sleeping (idle 1h)")
 
         time.sleep(POLL_SECONDS)
 

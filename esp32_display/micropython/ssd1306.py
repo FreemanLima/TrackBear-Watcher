@@ -80,6 +80,12 @@ class SSD1306_I2C(framebuf.FrameBuffer):
         self.write_cmd(SET_CONTRAST)
         self.write_cmd(contrast)
 
+    def poweroff(self):
+        self.write_cmd(SET_DISP | 0x00)
+
+    def poweron(self):
+        self.write_cmd(SET_DISP | 0x01)
+
     def show(self):
         x0 = self.col_offset
         x1 = self.col_offset + self.width - 1

@@ -120,7 +120,11 @@ def main():
     goal = 500
     paused = False
     got_data = False
+    last_payload = None
+    screen_off = False
+    oled_sleep_ms = 3600 * 1000  # Turn OLED off after 1 hour of no change
     last_packet_ms = time.ticks_ms()
+    last_activity_ms = time.ticks_ms()
     buf = ""
 
     draw_waiting()
@@ -139,16 +143,29 @@ def main():
                         pending = int(data.get("pending", pending))
                         goal = max(1, int(data.get("goal", goal)))
                         paused = bool(data.get("paused", paused))
+                        cur = (today, pending, goal, paused)
                         got_data = True
                         last_packet_ms = time.ticks_ms()
-                        draw_stats(today, pending, goal, paused)
+                        if cur != last_payload:
+                            last_payload = cur
+                            last_activity_ms = time.ticks_ms()
+                            if screen_off:
+                                oled.poweron()
+                                screen_off = False
+                            draw_stats(today, pending, goal, paused)
                     except Exception:
                         pass
             elif ch and ch != "\r" and len(buf) < 200:
                 buf += ch
         elif got_data and time.ticks_diff(time.ticks_ms(), last_packet_ms) > 45_000:
             got_data = False
-            draw_waiting()
+            last_payload = None
+            if not screen_off:
+                draw_waiting()
+
+        if not screen_off and time.ticks_diff(time.ticks_ms(), last_activity_ms) >= oled_sleep_ms:
+            oled.poweroff()
+            screen_off = True
 
 
 main()
