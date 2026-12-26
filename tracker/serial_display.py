@@ -54,13 +54,19 @@ def build_display_payload(
 class SerialDisplaySender:
     """Maintains an optional non-blocking USB serial link to the ESP32-C3 OLED."""
 
-    def __init__(self, baudrate: int = 115200) -> None:
+    def __init__(self, baudrate: int = 115200, on_log=None) -> None:
         self.baudrate = baudrate
+        self._on_log = on_log
         self._ser = None
         self._port: str = ""
         self._last_payload: str = ""
         self._last_send_ts: float = 0.0
         self._last_retry_ts: float = 0.0
+        self._logged_error_port: str = ""
+
+    def _emit(self, level: str, message: str) -> None:
+        if self._on_log is not None:
+            self._on_log(level, message)
 
     def close(self) -> None:
         if self._ser is not None:
@@ -95,10 +101,16 @@ class SerialDisplaySender:
             self._ser = ser
             self._port = port
             self._last_payload = ""
+            if self._logged_error_port == port:
+                self._emit("info", f"USB display connected on {port}.")
+                self._logged_error_port = ""
             return True
-        except Exception:
+        except Exception as exc:
             self._ser = None
             self._port = ""
+            if self._logged_error_port != port:
+                self._logged_error_port = port
+                self._emit("warn", f"USB display could not open {port}: {exc}")
             return False
 
     def send(

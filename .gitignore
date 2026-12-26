@@ -14,8 +14,9 @@ dist/
 # User-specific secrets & state (stored in AppData, listed here as extra safety)
 config.json
 state.json
-esp32_display/micropython/main.py
-esp32_display/micropython/main1.py
+esp32_display/micropython/main*.py
+!esp32_display/micropython/main_usb.py
+!esp32_display/micropython/main_wifi.example.py
 
 # OS / Editor
 .DS_Store

@@ -141,6 +141,12 @@ class QuickLogDialog(QDialog):
         self._thread = None
         self._worker = None
 
+    def reject(self) -> None:
+        # V2: block Cancel while sending so the dialog cannot destroy a running QThread
+        if self._thread is not None and self._thread.isRunning():
+            return
+        super().reject()
+
     def closeEvent(self, event) -> None:
         # U7: wait for any active Quick Log request before closing the dialog
         if self._thread is not None and self._thread.isRunning():

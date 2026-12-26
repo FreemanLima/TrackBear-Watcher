@@ -148,7 +148,7 @@ class MainWindow(QMainWindow):
         self._app_icon: Optional[QIcon] = None
         self._flush_thread: Optional[QThread] = None
         self._flush_worker: Optional[_FlushWorker] = None
-        self._serial_display = SerialDisplaySender()
+        self._serial_display = SerialDisplaySender(on_log=self.append_log)
         self._http_display = HttpDisplayServer(self._get_display_stats)
 
         self.setWindowTitle(APP_NAME)

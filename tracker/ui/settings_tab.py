@@ -322,8 +322,16 @@ class SettingsTab(QWidget):
     def _update_wifi_url_label(self) -> None:
         self.wifi_url_label.setText(f"http://{get_local_ip()}:{self.wifi_port_spin.value()}/stats")
 
+    def _selected_port(self) -> str:
+        """V1: return itemData for a listed port, or the raw typed text (never None)."""
+        combo = self.serial_port_combo
+        text = combo.currentText().strip()
+        idx = combo.findText(text)
+        data = combo.itemData(idx) if idx >= 0 else None
+        return str(data or text)
+
     def _refresh_serial_ports(self) -> None:
-        current = self.serial_port_combo.currentData() or self.serial_port_combo.currentText().strip()
+        current = self._selected_port()
         self.serial_port_combo.clear()
         for dev, desc in list_serial_ports():
             self.serial_port_combo.addItem(f"{dev} — {desc}", dev)
@@ -420,10 +428,7 @@ class SettingsTab(QWidget):
         cfg.include_filenames_in_notes = self.include_filenames_cb.isChecked()
         cfg.theme = self.theme_combo.currentData() or "dark"
         cfg.serial_enabled = self.serial_enable_cb.isChecked()
-        # U4: match item data against the visible text so unplugged/typed ports are never replaced
-        text = self.serial_port_combo.currentText().strip()
-        pidx = self.serial_port_combo.findText(text)
-        cfg.serial_port = str(self.serial_port_combo.itemData(pidx)) if pidx >= 0 else text
+        cfg.serial_port = self._selected_port()
         cfg.daily_word_goal = self.daily_goal_spin.value()
         cfg.wifi_display_enabled = self.wifi_enable_cb.isChecked()
         cfg.wifi_display_port = self.wifi_port_spin.value()
