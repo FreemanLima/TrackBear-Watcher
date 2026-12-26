@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
 
 from tracker.config import ALL_MEASURES, MEASURE_LABELS
 from tracker.engine import TrackerEngine
+from tracker.http_display import get_local_ip
+from tracker.serial_display import list_serial_ports, pyserial_available
 from tracker.startup import is_startup_enabled, is_startup_supported, set_startup_enabled
 from tracker.trackbear_api import TrackBearAPIError
 from tracker.ui.help_banner import HelpBanner
@@ -205,6 +207,49 @@ class SettingsTab(QWidget):
 
         layout.addWidget(files_group)
 
+        # ── Optional USB Desk Display (ESP32-C3 OLED) ─────────────────────────
+        oled_group = QGroupBox("Desk Display (ESP32-C3 OLED, optional)")
+        oled_form = QFormLayout(oled_group)
+        oled_form.setSpacing(10)
+
+        self.serial_enable_cb = QCheckBox("Send today's words && goal over USB Serial")
+        if not pyserial_available():
+            self.serial_enable_cb.setToolTip("Install pyserial (`pip install pyserial`) to enable USB display output.")
+
+        port_row = QHBoxLayout()
+        self.serial_port_combo = QComboBox()
+        self.serial_port_combo.setEditable(True)
+        self.serial_refresh_btn = QPushButton("Refresh")
+        self.serial_refresh_btn.clicked.connect(self._refresh_serial_ports)
+        port_row.addWidget(self.serial_port_combo, 1)
+        port_row.addWidget(self.serial_refresh_btn)
+
+        self.daily_goal_spin = QSpinBox()
+        self.daily_goal_spin.setRange(10, 100_000)
+        self.daily_goal_spin.setSingleStep(50)
+        self.daily_goal_spin.setSuffix(" words")
+
+        self.wifi_enable_cb = QCheckBox("Serve read-only stats over local Wi-Fi (no API key exposed)")
+        self.wifi_port_spin = QSpinBox()
+        self.wifi_port_spin.setRange(1024, 65535)
+        self.wifi_port_spin.setValue(8765)
+        self.wifi_url_label = QLabel()
+        self.wifi_url_label.setObjectName("Muted")
+        self.wifi_url_label.setTextInteractionFlags(
+            self.wifi_url_label.textInteractionFlags()
+        )
+        self.wifi_port_spin.valueChanged.connect(self._update_wifi_url_label)
+        self._update_wifi_url_label()
+
+        oled_form.addRow("", self.serial_enable_cb)
+        oled_form.addRow("COM Port:", port_row)
+        oled_form.addRow("Daily goal:", self.daily_goal_spin)
+        oled_form.addRow("", self.wifi_enable_cb)
+        oled_form.addRow("Wi-Fi port:", self.wifi_port_spin)
+        oled_form.addRow("Endpoint URL:", self.wifi_url_label)
+
+        layout.addWidget(oled_group)
+
         # ── Save Bar ──────────────────────────────────────────────────────────
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
@@ -255,6 +300,33 @@ class SettingsTab(QWidget):
         self.include_filenames_cb.setChecked(cfg.include_filenames_in_notes)
         idx = self.theme_combo.findData(cfg.theme)
         self.theme_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.serial_enable_cb.setChecked(cfg.serial_enabled)
+        self._refresh_serial_ports()
+        if cfg.serial_port:
+            pidx = self.serial_port_combo.findData(cfg.serial_port)
+            if pidx >= 0:
+                self.serial_port_combo.setCurrentIndex(pidx)
+            else:
+                self.serial_port_combo.setCurrentText(cfg.serial_port)
+        self.daily_goal_spin.setValue(cfg.daily_word_goal)
+        self.wifi_enable_cb.setChecked(cfg.wifi_display_enabled)
+        self.wifi_port_spin.setValue(cfg.wifi_display_port)
+        self._update_wifi_url_label()
+
+    def _update_wifi_url_label(self) -> None:
+        self.wifi_url_label.setText(f"http://{get_local_ip()}:{self.wifi_port_spin.value()}/stats")
+
+    def _refresh_serial_ports(self) -> None:
+        current = self.serial_port_combo.currentData() or self.serial_port_combo.currentText().strip()
+        self.serial_port_combo.clear()
+        for dev, desc in list_serial_ports():
+            self.serial_port_combo.addItem(f"{dev} — {desc}", dev)
+        if current:
+            idx = self.serial_port_combo.findData(current)
+            if idx >= 0:
+                self.serial_port_combo.setCurrentIndex(idx)
+            else:
+                self.serial_port_combo.setCurrentText(current)
 
     def _test_and_refresh(self) -> None:
         token = self.token_edit.text().strip()
@@ -341,6 +413,12 @@ class SettingsTab(QWidget):
         cfg.strip_latex_math = self.strip_math_cb.isChecked()
         cfg.include_filenames_in_notes = self.include_filenames_cb.isChecked()
         cfg.theme = self.theme_combo.currentData() or "dark"
+        cfg.serial_enabled = self.serial_enable_cb.isChecked()
+        port_data = self.serial_port_combo.currentData()
+        cfg.serial_port = str(port_data).strip() if port_data else self.serial_port_combo.currentText().strip()
+        cfg.daily_word_goal = self.daily_goal_spin.value()
+        cfg.wifi_display_enabled = self.wifi_enable_cb.isChecked()
+        cfg.wifi_display_port = self.wifi_port_spin.value()
 
         # S3: only delete the OS keyring entry when the user intentionally cleared a saved key
         clear_token = bool(old_token and not new_token)

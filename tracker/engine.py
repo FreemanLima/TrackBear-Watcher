@@ -1000,6 +1000,9 @@ class TrackerEngine:
                 elif tally.send_id in stored_ids:
                     stored_any = True
                     self._last_log_ts[self._bucket_key(tally.work_id)] = now
+                    if tally.measure == "word" and tally.count != 0:
+                        by_date = self.state.setdefault("logged_words_by_date", {})
+                        by_date[tally.date] = int(by_date.get(tally.date, 0)) + tally.count
             else:
                 remaining.append(tally)
 
@@ -1076,6 +1079,17 @@ class TrackerEngine:
                 soonest_remaining = retry_rem
 
         return totals, soonest_remaining
+
+    def get_today_word_counts(self) -> Tuple[int, int]:
+        """Return (logged_today_words, pending_today_words) for the OLED desk display."""
+        today = self.today_fn()
+        logged = int(self.state.get("logged_words_by_date", {}).get(today, 0))
+        pending = sum(
+            e.count for e in self._pending if e.measure == "word" and e.date == today
+        ) + sum(
+            t.count for t in self._inflight if t.measure == "word" and t.date == today
+        )
+        return logged, pending
 
     def get_project_title(self, work_id: Optional[int]) -> str:
         if work_id is None:

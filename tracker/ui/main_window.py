@@ -40,6 +40,8 @@ from PySide6.QtWidgets import (
 from tracker import APP_NAME
 from tracker.config import get_resource_path
 from tracker.engine import TrackerEngine
+from tracker.http_display import HttpDisplayServer
+from tracker.serial_display import SerialDisplaySender
 from tracker.ui.help_banner import HelpBanner
 from tracker.ui.quick_log import QuickLogDialog
 from tracker.ui.settings_tab import SettingsTab
@@ -146,6 +148,8 @@ class MainWindow(QMainWindow):
         self._app_icon: Optional[QIcon] = None
         self._flush_thread: Optional[QThread] = None
         self._flush_worker: Optional[_FlushWorker] = None
+        self._serial_display = SerialDisplaySender()
+        self._http_display = HttpDisplayServer(self._get_display_stats)
 
         self.setWindowTitle(APP_NAME)
         self.resize(980, 660)
@@ -171,6 +175,7 @@ class MainWindow(QMainWindow):
             self.append_log("warn", self.engine.store.load_warning)
         if self.engine.paused:
             self._sync_paused_ui()
+        self._sync_http_display()
         self.append_log("info", "TrackBear Watcher ready. Add a folder and check files to start tracking.")
 
         # 2-second lightweight tick for save detection + auto-flush countdown
@@ -426,7 +431,20 @@ class MainWindow(QMainWindow):
     def _on_async_flush_finished(self, result: dict) -> None:
         self.engine.apply_inflight_result(result)
         self._refresh_status_bar()
+        self._push_serial_display()
         self.rebuild_tree()
+
+    def _push_serial_display(self) -> None:
+        cfg = self.engine.config
+        logged_today, pending_today = self.engine.get_today_word_counts()
+        self._serial_display.send(
+            enabled=cfg.serial_enabled,
+            port=cfg.serial_port,
+            today_words=logged_today + pending_today,
+            pending_words=pending_today,
+            daily_goal=cfg.daily_word_goal,
+            paused=self.engine.paused,
+        )
 
     def _prompt_newly_discovered(self) -> None:
         if not self.engine.newly_discovered:
@@ -448,6 +466,7 @@ class MainWindow(QMainWindow):
         self.engine.check_for_changes(require_settle=True)
         self._start_async_flush(force=False)
         self._refresh_status_bar()
+        self._push_serial_display()
 
     def _sync_paused_ui(self) -> None:
         if self.engine.paused:
@@ -469,6 +488,7 @@ class MainWindow(QMainWindow):
     def _toggle_pause(self) -> None:
         self.engine.set_paused(not self.engine.paused)
         self._sync_paused_ui()
+        self._push_serial_display()
         self.rebuild_tree()
 
     def _manual_flush(self) -> None:
@@ -495,10 +515,28 @@ class MainWindow(QMainWindow):
         dlg = QuickLogDialog(self.engine, self)
         dlg.exec()
 
+    def _get_display_stats(self) -> dict:
+        logged_today, pending_today = self.engine.get_today_word_counts()
+        return {
+            "today": max(0, logged_today + pending_today),
+            "pending": int(pending_today),
+            "goal": max(1, int(self.engine.config.daily_word_goal)),
+            "paused": bool(self.engine.paused),
+        }
+
+    def _sync_http_display(self) -> None:
+        cfg = self.engine.config
+        if cfg.wifi_display_enabled:
+            ok, msg = self._http_display.start(cfg.wifi_display_port)
+            self.append_log("info" if ok else "warn", msg)
+        else:
+            self._http_display.stop()
+
     def _on_settings_saved(self) -> None:
         self._refresh_inspector_projects()
         self.rebuild_tree()
         self._refresh_status_bar()
+        self._sync_http_display()
 
     def _refresh_status_bar(self) -> None:
         totals, rem = self.engine.get_pending_summary()
@@ -827,6 +865,8 @@ class MainWindow(QMainWindow):
         if self._flushed_on_exit:
             return
         self._flushed_on_exit = True
+        self._serial_display.close()
+        self._http_display.stop()
         # S1 & T2: wait for any active background send; if it times out, skip final send
         # (unsent words are already persisted in state.json and verified on next startup)
         if self._flush_thread is not None and self._flush_thread.isRunning():

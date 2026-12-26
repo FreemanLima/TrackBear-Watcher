@@ -130,6 +130,11 @@ class AppConfig:
     auto_flush_on_exit: bool = True
     minimize_to_tray: bool = True
     include_filenames_in_notes: bool = True
+    serial_enabled: bool = False
+    serial_port: str = ""
+    daily_word_goal: int = 500
+    wifi_display_enabled: bool = False
+    wifi_display_port: int = 8765
     cached_projects: List[dict] = field(default_factory=list)
     cached_tags: List[dict] = field(default_factory=list)
 
@@ -176,6 +181,12 @@ class AppConfig:
         cfg.auto_flush_on_exit = bool(data.get("auto_flush_on_exit", True))
         cfg.minimize_to_tray = bool(data.get("minimize_to_tray", True))
         cfg.include_filenames_in_notes = bool(data.get("include_filenames_in_notes", True))
+        cfg.serial_enabled = bool(data.get("serial_enabled", False))
+        raw_port = data.get("serial_port")
+        cfg.serial_port = str(raw_port).strip() if raw_port is not None else ""
+        cfg.daily_word_goal = _as_int(data.get("daily_word_goal"), 500, minimum=1)
+        cfg.wifi_display_enabled = bool(data.get("wifi_display_enabled", False))
+        cfg.wifi_display_port = max(1024, min(65535, _as_int(data.get("wifi_display_port"), 8765)))
 
         if isinstance(data.get("cached_projects"), list):
             cfg.cached_projects = [p for p in data["cached_projects"] if isinstance(p, dict)]
@@ -231,6 +242,7 @@ def _empty_state() -> dict:
         "time_remainder_sec": {},
         "pending_entries": [],
         "inflight": [],
+        "logged_words_by_date": {},
     }
 
 
@@ -347,6 +359,8 @@ class ConfigStore:
                 out["pending_entries"] = migrated
             if isinstance(data.get("inflight"), list):
                 out["inflight"] = data["inflight"]
+            if isinstance(data.get("logged_words_by_date"), dict):
+                out["logged_words_by_date"] = data["logged_words_by_date"]
             return out
         except Exception as exc:
             self._backup_bad_file(self.state_path)
