@@ -4,7 +4,7 @@
   <p><strong>Set-it-and-forget-it automatic writing tracker for <a href="https://trackbear.app">TrackBear</a>.</strong></p>
   <p>Built for thesis writers, researchers, and anyone writing in <code>.tex</code>, <code>.md</code>, or <code>.txt</code> who wants accurate progress logged automatically—without ever opening the web app.</p>
   <p>
-    <a href="https://github.com/FreemanLima/TrackBear-Watcher/releases/latest"><img src="https://img.shields.io/badge/version-v0.3.2-3b82f6?style=flat-square" alt="Version" /></a>
+    <a href="https://github.com/FreemanLima/TrackBear-Watcher/releases/latest"><img src="https://img.shields.io/badge/version-v0.3.3-3b82f6?style=flat-square" alt="Version" /></a>
     <img src="https://img.shields.io/badge/platform-Windows-0078d4?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square" alt="Python" />
     <img src="https://img.shields.io/badge/theme-Dark%20Default-1e2128?style=flat-square" alt="Theme" />
@@ -50,10 +50,10 @@
 
 No Python installation required:
 
-1. Go to the [**Releases**](https://github.com/FreemanLima/TrackBear-Watcher/releases/latest) page and download **`TrackBearWatcher-v0.3.2-windows.zip`**.
+1. Go to the [**Releases**](https://github.com/FreemanLima/TrackBear-Watcher/releases/latest) page and download **`TrackBearWatcher-v0.3.3-windows.zip`**.
    - *(Optional)* Verify the download against the attached `.sha256` file:
      ```powershell
-     Get-FileHash TrackBearWatcher-v0.3.2-windows.zip -Algorithm SHA256
+     Get-FileHash TrackBearWatcher-v0.3.3-windows.zip -Algorithm SHA256
      ```
 2. Extract the zip to a **permanent folder** (for example `C:\Users\<You>\Apps\TrackBearWatcher\`).
 3. Run **`TrackBearWatcher\TrackBearWatcher.exe`**.
@@ -96,7 +96,7 @@ Click **Save Settings**.
 
 ### Smart Baselines (preventing false word counts)
 - **Existing files:** Checking a file for the first time records its current word count as its **baseline**—nothing old gets logged.
-- **New files in ticked folders:** TrackBear Watcher checks ticked folders every 60 seconds (respecting unticked subfolders!). When a new non-empty file appears, it starts safely at its current count and shows **one batch dialog** asking which files' existing words should be counted.
+- **New files in ticked or mostly-ticked folders:** TrackBear Watcher checks attached folders every 10 seconds (respecting unticked subfolders!). When a brand-new file appears in a ticked or mostly-ticked (`> 50%`) folder, it is ticked automatically: empty new notes (like Obsidian `Ctrl+N`) start at baseline `0` with no popup, while pre-filled/pasted files start safely at their current count and show **one batch dialog** asking whether to count their existing words.
 - **Re-baseline anytime:** Re-baselining updates the stored baseline *and* clears any unsent pending/inflight words for that file so pasted text never sneaks into TrackBear.
 - **Pause & Resume:** Pausing stops tracking and persists across restarts. When you resume, any files edited while paused are automatically re-baselined.
 
@@ -197,7 +197,7 @@ python main.py
 
 ```powershell
 pip install -r requirements-dev.txt
-pytest -v                # Run the 36 unit & regression tests
+pytest -v                # Run the 37 unit & regression tests
 python build_exe.py      # Build dist/TrackBearWatcher-vX.Y.Z-windows.zip
 ```
 
@@ -231,7 +231,7 @@ TrackBear-Watcher/
 │   ├── start_hotspot.ps1        # Windows 11 auto Mobile Hotspot script
 │   ├── micropython/             # Thonny/MicroPython scripts (ssd1306, USB, Wi-Fi template)
 │   └── trackbear_oled/          # Optional Arduino/U8g2 sketch
-├── tests/                       # 36 unit & regression tests (counters, engine, display)
+├── tests/                       # 37 unit & regression tests (counters, engine, display)
 └── .github/workflows/release.yml # Automated Windows release + SHA-256 workflow
 ```
 

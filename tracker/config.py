@@ -243,6 +243,7 @@ def _empty_state() -> dict:
         "pending_entries": [],
         "inflight": [],
         "logged_words_by_date": {},
+        "known_files": [],
     }
 
 
@@ -361,6 +362,8 @@ class ConfigStore:
                 out["inflight"] = data["inflight"]
             if isinstance(data.get("logged_words_by_date"), dict):
                 out["logged_words_by_date"] = data["logged_words_by_date"]
+            if isinstance(data.get("known_files"), list):
+                out["known_files"] = [str(p) for p in data["known_files"]]
             return out
         except Exception as exc:
             self._backup_bad_file(self.state_path)

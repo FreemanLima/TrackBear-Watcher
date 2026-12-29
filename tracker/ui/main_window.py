@@ -458,9 +458,11 @@ class MainWindow(QMainWindow):
 
     def _on_tick(self) -> None:
         now = self.engine.clock()
-        if not self.engine.paused and (now - self.engine._last_folder_scan_ts) >= 60.0:
+        if not self.engine.paused and (now - self.engine._last_folder_scan_ts) >= 10.0:
             self.engine._last_folder_scan_ts = now
-            self.engine.discover_new_files()
+            added = self.engine.discover_new_files()
+            if added:
+                self.rebuild_tree()
             if self.engine.newly_discovered:
                 self._prompt_newly_discovered()
         self.engine.check_for_changes(require_settle=True)
@@ -565,6 +567,7 @@ class MainWindow(QMainWindow):
         if norm not in self.engine.config.root_folders:
             self.engine.config.root_folders.append(norm)
             self.engine.save_config()
+            self.engine.seed_known_files([norm])
             self.append_log("info", f"Attached folder: {norm}")
         self.rebuild_tree()
 

@@ -620,5 +620,58 @@ def test_s1_handle_file_saved_never_sends_synchronously(tmp_path: Path):
     assert engine.get_pending_summary()[0] == {"word": 3}
 
 
+def test_mostly_ticked_folder_auto_tracks_new_files_and_leaves_old_unticked(tmp_path: Path):
+    now = [1000.0]
+    client = FakeClient()
+    engine = _make_engine(tmp_path, now, client)
+
+    vault = tmp_path / "obsidian"
+    notes = vault / "notes"
+    refs = vault / "refs"
+    notes.mkdir(parents=True)
+    refs.mkdir(parents=True)
+
+    # notes/: 2 of 3 ticked (67% -> mostly ticked); refs/: 1 of 3 ticked (33% -> mostly unticked)
+    n1 = notes / "n1.md"
+    n2 = notes / "n2.md"
+    n3 = notes / "n3.md"
+    r1 = refs / "r1.md"
+    r2 = refs / "r2.md"
+    r3 = refs / "r3.md"
+    for f in (n1, n2, n3, r1, r2, r3):
+        f.write_text("Existing text.", encoding="utf-8")
+
+    engine.config.root_folders.append(str(vault))
+    engine.seed_known_files([str(vault)])
+    # Tick files individually (tracked_folders stays empty, just like legacy/partial setups)
+    engine.set_file_tracked(str(n1), True)
+    engine.set_file_tracked(str(n2), True)
+    engine.set_file_tracked(str(r1), True)
+
+    # Create two new notes in notes/ (one empty like Obsidian Ctrl+N, one in a brand-new subfolder)
+    n_empty = notes / "Untitled.md"
+    n_empty.write_text("", encoding="utf-8")
+    sub = notes / "week2"
+    sub.mkdir()
+    n_sub = sub / "ideas.md"
+    n_sub.write_text("Fresh thesis ideas.", encoding="utf-8")
+
+    # Create a new file in mostly-unticked refs/ -> must NOT be auto-tracked
+    r_new = refs / "paper_copy.md"
+    r_new.write_text("Copied paper text.", encoding="utf-8")
+
+    added = engine.discover_new_files()
+    assert added == 2
+    assert engine.is_file_tracked(str(n_empty))
+    assert engine.is_file_tracked(str(n_sub))
+    # Old unticked n3 stays unticked; mostly-unticked refs/ stays unticked
+    assert not engine.is_file_tracked(str(n3))
+    assert not engine.is_file_tracked(str(r_new))
+    # Empty new Obsidian note triggers NO confirmation dialog, only the non-empty one does
+    assert len(engine.newly_discovered) == 1
+    assert Path(engine.newly_discovered[0][0]).name == "ideas.md"
+
+
+
 
 

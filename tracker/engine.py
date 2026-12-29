@@ -76,12 +76,16 @@ class TrackerEngine:
         self._last_save_ts: Dict[str, float] = {}
         self._time_remainder_sec: Dict[str, float] = {}
         self._needs_rebaseline: Set[str] = set()
+        self._known_files: Set[str] = set()
         self._retry_after_ts: Dict[str, float] = {}
         self._retry_backoff_sec: Dict[str, float] = {}
         self._permanent_error_keys: Set[str] = set()
         self._warned_states: Set[str] = set()
 
         self._restore_runtime_state()
+        # Seed known_files once on upgrade so pre-existing unticked files aren't retroactively ticked
+        if not self._known_files and self.config.root_folders:
+            self.seed_known_files()
         if self.store.load_warning:
             self._emit("warn", self.store.load_warning)
 
@@ -128,6 +132,7 @@ class TrackerEngine:
     def _restore_runtime_state(self) -> None:
         self.paused = bool(self.state.get("paused", False))
         self._needs_rebaseline = {self._norm_key(p) for p in self.state.get("needs_rebaseline", [])}
+        self._known_files = {self._norm_key(p) for p in self.state.get("known_files", [])}
         for k, v in self.state.get("time_remainder_sec", {}).items():
             try:
                 self._time_remainder_sec[str(k)] = float(v)
@@ -187,6 +192,7 @@ class TrackerEngine:
         self.state["counter_version"] = COUNTER_VERSION
         self.state["paused"] = self.paused
         self.state["needs_rebaseline"] = sorted(self._needs_rebaseline)
+        self.state["known_files"] = sorted(self._known_files)
         self.state["time_remainder_sec"] = dict(self._time_remainder_sec)
         self.state["last_log_ts"] = dict(self._last_log_ts)
         self.state["last_save_ts"] = dict(self._last_save_ts)
@@ -331,28 +337,81 @@ class TrackerEngine:
             self._unsettled.pop(key, None)
             self.state["file_meta"].pop(key, None)
 
+        self._known_files.add(key)
         self.save_config()
         self._persist_state()
 
-    def _is_path_allowed_for_discovery(self, path_key: str) -> bool:
-        """S4: let the closest matching tracked or excluded folder decide."""
+    def seed_known_files(self, folders: Optional[List[str]] = None) -> int:
+        """Record existing supported files so only genuinely new files trigger mostly-ticked auto-tracking."""
+        targets = folders if folders is not None else list(self.config.root_folders)
+        added = 0
+        for folder in targets:
+            for fpath in self.scan_folder(folder):
+                key = self._norm_key(str(fpath))
+                if key not in self._known_files:
+                    self._known_files.add(key)
+                    added += 1
+        if added:
+            self._persist_state()
+        return added
+
+    def _closest_folder_rule(self, path_key: str) -> Optional[bool]:
+        """S4: let the closest matching tracked or excluded folder decide (True/False/None)."""
         best_len = -1
-        allowed = False
+        result: Optional[bool] = None
         for d in self.config.tracked_folders:
             dk = self._norm_key(d)
             prefix = dk.rstrip(os.sep) + os.sep
             if path_key == dk or path_key.startswith(prefix):
                 if len(dk) > best_len:
                     best_len = len(dk)
-                    allowed = True
+                    result = True
         for d in self.config.excluded_folders:
             dk = self._norm_key(d)
             prefix = dk.rstrip(os.sep) + os.sep
             if path_key == dk or path_key.startswith(prefix):
                 if len(dk) > best_len:
                     best_len = len(dk)
-                    allowed = False
-        return allowed
+                    result = False
+        return result
+
+    def _is_folder_mostly_ticked(
+        self,
+        folder_path: Path,
+        tracked_keys: Set[str],
+        known_keys: Set[str],
+        stop_root: Optional[Path] = None,
+    ) -> bool:
+        """Return True if strictly more than half (>50%) of known existing files in the folder
+        (or closest non-empty ancestor up to stop_root) are tracked."""
+        cur = folder_path
+        stop_key = self._norm_key(str(stop_root)) if stop_root is not None else None
+        while True:
+            try:
+                entries = list(cur.iterdir())
+            except OSError:
+                return False
+            existing = 0
+            tracked = 0
+            for entry in entries:
+                if not entry.is_file():
+                    continue
+                if self.is_ignored_name(entry.name) or not self.is_supported_file(entry):
+                    continue
+                ek = self._norm_key(str(entry))
+                # Only count previously-known files so multiple new files created together don't dilute the ratio
+                if ek not in known_keys:
+                    continue
+                existing += 1
+                if ek in tracked_keys:
+                    tracked += 1
+            if existing > 0:
+                return tracked * 2 > existing
+            if stop_key is not None and self._norm_key(str(cur)) == stop_key:
+                return False
+            if cur.parent == cur:
+                return False
+            cur = cur.parent
 
     def set_folder_tracked(self, folder_path: str, tracked: bool, child_files: List[str]) -> None:
         """Mark a folder as tracked/untracked so newly created files inside it are auto-discovered (M1, R1, S4)."""
@@ -388,19 +447,47 @@ class TrackerEngine:
         self.set_files_tracked_bulk(child_files, tracked)
 
     def discover_new_files(self) -> int:
-        """Scan ticked folders for newly created files using closest-folder precedence (M1, R1, R8, S4)."""
-        if not self.config.tracked_folders:
+        """Scan attached/ticked folders and auto-track new files in ticked or mostly-ticked folders."""
+        scan_roots: List[str] = []
+        seen_roots: Set[str] = set()
+        for folder in list(self.config.root_folders) + list(self.config.tracked_folders):
+            fk = self._norm_key(folder)
+            if fk not in seen_roots:
+                seen_roots.add(fk)
+                scan_roots.append(folder)
+        if not scan_roots:
             return 0
+
         tracked_keys = self.tracked_file_set()
         excluded_keys = {self._norm_key(p) for p in self.config.excluded_files}
+        # Snapshot known files before scanning so multiple newly created files don't dilute the >50% check
+        pre_known = set(self._known_files)
         added = 0
+        known_changed = False
 
-        for folder in list(self.config.tracked_folders):
+        for folder in scan_roots:
+            root_path = Path(folder)
             for fpath in self.scan_folder(folder):
                 norm = self._norm(str(fpath))
                 key = self._norm_key(norm)
-                if key in tracked_keys or key in excluded_keys or not self._is_path_allowed_for_discovery(key):
+                is_brand_new = key not in pre_known
+                if key not in self._known_files:
+                    self._known_files.add(key)
+                    known_changed = True
+
+                if key in tracked_keys or key in excluded_keys:
                     continue
+
+                folder_rule = self._closest_folder_rule(key)
+                if folder_rule is False:
+                    continue
+                if folder_rule is None:
+                    # Only auto-track genuinely new files when relying on the mostly-ticked folder heuristic
+                    if not is_brand_new or not self._is_folder_mostly_ticked(
+                        fpath.parent, tracked_keys, pre_known, stop_root=root_path
+                    ):
+                        continue
+
                 self.config.tracked_files.append(norm)
                 tracked_keys.add(key)
                 metrics = self._measure_file(norm)
@@ -417,6 +504,8 @@ class TrackerEngine:
 
         if added:
             self.save_config()
+            self._persist_state()
+        elif known_changed:
             self._persist_state()
         return added
 
@@ -496,6 +585,9 @@ class TrackerEngine:
             p for p in self.config.excluded_files
             if not (self._norm_key(p) == root_key or self._norm_key(p).startswith(prefix))
         ]
+        self._known_files = {
+            k for k in self._known_files if not (k == root_key or k.startswith(prefix))
+        }
         self.save_config()
         self._persist_state()
         self._emit("info", f"Removed folder {root_path} ({removed} file(s) untracked).")
@@ -757,9 +849,9 @@ class TrackerEngine:
         return grouped
 
     def tick(self) -> List[str]:
-        """Run periodic check: discover new files (every 60s), detect saves, retry inflight, and flush due buckets."""
+        """Run periodic check: discover new files (every 10s), detect saves, retry inflight, and flush due buckets."""
         now = self.clock()
-        if not self.paused and (now - self._last_folder_scan_ts) >= 60.0:
+        if not self.paused and (now - self._last_folder_scan_ts) >= 10.0:
             self._last_folder_scan_ts = now
             self.discover_new_files()
         self.check_for_changes(require_settle=True)
