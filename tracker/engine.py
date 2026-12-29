@@ -1197,7 +1197,10 @@ class TrackerEngine:
         self._persist_state()
 
     def get_display_mode(self) -> str:
-        """Return 'clock' after display_idle_minutes with no word changes, else 'stats'."""
+        """Return effective OLED display mode ('stats' or 'clock')."""
+        override = getattr(self.config, "display_mode_override", "auto")
+        if override in ("stats", "clock"):
+            return override
         idle_sec = max(60, int(self.config.display_idle_minutes) * 60)
         if (self.clock() - self._last_word_activity_ts) >= idle_sec:
             return "clock"

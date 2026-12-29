@@ -136,6 +136,7 @@ class AppConfig:
     display_screen_on: bool = True
     display_brightness: int = 75
     display_idle_minutes: int = 15
+    display_mode_override: str = "auto"
     wifi_display_enabled: bool = False
     wifi_display_port: int = 8765
     cached_projects: List[dict] = field(default_factory=list)
@@ -191,6 +192,8 @@ class AppConfig:
         cfg.display_screen_on = bool(data.get("display_screen_on", True))
         cfg.display_brightness = max(10, min(100, _as_int(data.get("display_brightness"), 75)))
         cfg.display_idle_minutes = max(1, min(120, _as_int(data.get("display_idle_minutes"), 15)))
+        mode_ov = data.get("display_mode_override")
+        cfg.display_mode_override = mode_ov if mode_ov in ("auto", "stats", "clock") else "auto"
         cfg.wifi_display_enabled = bool(data.get("wifi_display_enabled", False))
         cfg.wifi_display_port = max(1024, min(65535, _as_int(data.get("wifi_display_port"), 8765)))
 

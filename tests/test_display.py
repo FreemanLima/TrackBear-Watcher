@@ -150,3 +150,11 @@ def test_idle_clock_transition_and_once_per_day_goal_celebration(tmp_path: Path)
     engine.record_logged_words("2026-12-30", 5)
     assert engine.consume_goal_celebration() is True
 
+    # Manual mode override takes precedence over Auto
+    engine.config.display_mode_override = "clock"
+    assert engine.get_display_mode() == "clock"
+    engine.config.display_mode_override = "stats"
+    assert engine.get_display_mode() == "stats"
+    engine.config.display_mode_override = "auto"
+    assert engine.get_display_mode() == "stats"
+

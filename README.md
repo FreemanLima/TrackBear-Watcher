@@ -4,7 +4,7 @@
   <p><strong>Set-it-and-forget-it automatic writing tracker for <a href="https://trackbear.app">TrackBear</a>.</strong></p>
   <p>Built for thesis writers, researchers, and anyone writing in <code>.tex</code>, <code>.md</code>, or <code>.txt</code> who wants accurate progress logged automatically—without ever opening the web app.</p>
   <p>
-    <a href="https://github.com/FreemanLima/TrackBear-Watcher/releases/latest"><img src="https://img.shields.io/badge/version-v0.4.0-3b82f6?style=flat-square" alt="Version" /></a>
+    <a href="https://github.com/FreemanLima/TrackBear-Watcher/releases/latest"><img src="https://img.shields.io/badge/version-v0.4.1-3b82f6?style=flat-square" alt="Version" /></a>
     <img src="https://img.shields.io/badge/platform-Windows-0078d4?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square" alt="Python" />
     <img src="https://img.shields.io/badge/theme-Dark%20Default-1e2128?style=flat-square" alt="Theme" />
@@ -41,7 +41,7 @@
 - **Per-folder / per-file project & tag overrides** — Route thesis chapters, papers, and Obsidian notes to different TrackBear projects or optional tags.
 - **Lives in your system tray + optional Windows startup** — Closing the window hides the bear icon to the tray so tracking runs silently in the background. Starts minimized on login when enabled.
 - **Crash-safe & duplicate-proof** — Persists inflight tallies with unique `[tbw:<id>]` markers *before* sending and verifies via `GET /tally` after ambiguous failures (read timeouts, dropped connections, 5xx responses).
-- **Optional ESP32-C3 OLED Desk Display** — Show today's live words, pending delta, daily goal progress bar with a 100% celebration flash, and a 24-hour idle clock (with gentle anti-burn-in pixel shift) over **USB Serial** or **local Wi-Fi**, plus a quick **OLED On/Off** toggle in the top bar and tray.
+- **Optional ESP32-C3 OLED Desk Display** — Big word count & goal celebration while writing, plus a cozy animated **pixel cat + corner 24h clock** when idle, with quick **OLED On/Off** and **Mode (Auto / Stats / Clock)** buttons in the top bar and tray.
 - **Dark mode by default** — Clean, low-clutter UI with a Light theme toggle and dismissible inline **`? Tips`** banners on every tab.
 
 ---
@@ -50,10 +50,10 @@
 
 No Python installation required:
 
-1. Go to the [**Releases**](https://github.com/FreemanLima/TrackBear-Watcher/releases/latest) page and download **`TrackBearWatcher-v0.4.0-windows.zip`**.
+1. Go to the [**Releases**](https://github.com/FreemanLima/TrackBear-Watcher/releases/latest) page and download **`TrackBearWatcher-v0.4.1-windows.zip`**.
    - *(Optional)* Verify the download against the attached `.sha256` file:
      ```powershell
-     Get-FileHash TrackBearWatcher-v0.4.0-windows.zip -Algorithm SHA256
+     Get-FileHash TrackBearWatcher-v0.4.1-windows.zip -Algorithm SHA256
      ```
 2. Extract the zip to a **permanent folder** (for example `C:\Users\<You>\Apps\TrackBearWatcher\`).
 3. Run **`TrackBearWatcher\TrackBearWatcher.exe`**.
@@ -197,7 +197,7 @@ python main.py
 
 ```powershell
 pip install -r requirements-dev.txt
-pytest -v                # Run the 37 unit & regression tests
+pytest -v                # Run the 38 unit & regression tests
 python build_exe.py      # Build dist/TrackBearWatcher-vX.Y.Z-windows.zip
 ```
 
@@ -231,7 +231,7 @@ TrackBear-Watcher/
 │   ├── start_hotspot.ps1        # Windows 11 auto Mobile Hotspot script
 │   ├── micropython/             # Thonny/MicroPython scripts (ssd1306, USB, Wi-Fi template)
 │   └── trackbear_oled/          # Optional Arduino/U8g2 sketch
-├── tests/                       # 37 unit & regression tests (counters, engine, display)
+├── tests/                       # 38 unit & regression tests (counters, engine, display)
 └── .github/workflows/release.yml # Automated Windows release + SHA-256 workflow
 ```
 

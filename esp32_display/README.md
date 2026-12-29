@@ -4,8 +4,8 @@ A tiny USB- or Wi-Fi-powered desk companion for **TrackBear Watcher** that displ
 - **Today's total words** (automatic + Quick Log + pending)
 - **Pending unsent delta** (`+35`) or **`PAUSE`**
 - A crisp **daily goal progress bar** + **100% goal celebration** (~3s invert flash once per day + checkmark)
-- **24-hour idle clock** (`HH:MM` + date/words) after 15 minutes of no writing (configurable), with gentle 1–2px anti-burn-in pixel shift every minute
-- **Manual OLED On/Off** button right in TrackBear Watcher's top bar and tray menu (if turned off, stays off even when the PC shuts down/disconnects!)
+- **Idle pixel cat + corner clock** — After 15 minutes of no writing (configurable), switches to a small top-left `HH:MM` clock (with 1px anti-burn-in shift) and a big animated pixel cat (sitting & blinking, batting a yarn ball, or curled up sleeping with `zZ`)!
+- **Toolbar controls** — **OLED: On/Off** and **Mode: Auto / Stats / Clock** right in TrackBear Watcher's top bar and tray menu (if turned off, stays off even when the PC shuts down/disconnects!).
 
 No API keys or file names are ever sent to or stored on the ESP32-C3.
 

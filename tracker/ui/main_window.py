@@ -233,6 +233,9 @@ class MainWindow(QMainWindow):
         self.oled_btn = QPushButton("OLED: On")
         self.oled_btn.setToolTip("Turn the ESP32-C3 OLED screen on or off")
         self.oled_btn.clicked.connect(self._toggle_oled_screen)
+        self.oled_mode_btn = QPushButton("Mode: Auto")
+        self.oled_mode_btn.setToolTip("Cycle OLED mode: Auto (stats/15m idle cat) → Stats → Clock/Cat")
+        self.oled_mode_btn.clicked.connect(self._cycle_oled_mode)
         self.quick_log_btn = QPushButton("+ Quick Log")
         self.quick_log_btn.clicked.connect(self._open_quick_log)
         self.pause_btn = QPushButton("Pause")
@@ -243,6 +246,7 @@ class MainWindow(QMainWindow):
 
         sc_layout.addWidget(self.help_btn)
         sc_layout.addWidget(self.oled_btn)
+        sc_layout.addWidget(self.oled_mode_btn)
         sc_layout.addWidget(self.quick_log_btn)
         sc_layout.addWidget(self.pause_btn)
         sc_layout.addWidget(self.flush_btn)
@@ -461,11 +465,18 @@ class MainWindow(QMainWindow):
         cfg = self.engine.config
         show = bool(cfg.serial_enabled)
         is_on = bool(cfg.display_screen_on)
+        mode_ov = getattr(cfg, "display_mode_override", "auto")
+        mode_label = mode_ov.capitalize()
         self.oled_btn.setVisible(show)
         self.oled_btn.setText("OLED: On" if is_on else "OLED: Off")
+        self.oled_mode_btn.setVisible(show)
+        self.oled_mode_btn.setText(f"Mode: {mode_label}")
         if self._tray_oled_action is not None:
             self._tray_oled_action.setVisible(show)
             self._tray_oled_action.setText("Turn OLED Off" if is_on else "Turn OLED On")
+        if self._tray_oled_mode_action is not None:
+            self._tray_oled_mode_action.setVisible(show)
+            self._tray_oled_mode_action.setText(f"OLED Mode: {mode_label}")
 
     def _toggle_oled_screen(self) -> None:
         cfg = self.engine.config
@@ -474,6 +485,17 @@ class MainWindow(QMainWindow):
         self._sync_oled_ui()
         self._push_serial_display(force=True)
         self.append_log("info", f"OLED screen turned {'ON' if cfg.display_screen_on else 'OFF'}.")
+
+    def _cycle_oled_mode(self) -> None:
+        order = ("auto", "stats", "clock")
+        cfg = self.engine.config
+        cur = getattr(cfg, "display_mode_override", "auto")
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "auto"
+        cfg.display_mode_override = nxt
+        self.engine.save_config()
+        self._sync_oled_ui()
+        self._push_serial_display(force=True)
+        self.append_log("info", f"OLED display mode set to {nxt.capitalize()}.")
 
     def _prompt_newly_discovered(self) -> None:
         if not self.engine.newly_discovered:
@@ -840,6 +862,7 @@ class MainWindow(QMainWindow):
         self._tray: Optional[QSystemTrayIcon] = None
         self._tray_pause_action: Optional[QAction] = None
         self._tray_oled_action: Optional[QAction] = None
+        self._tray_oled_mode_action: Optional[QAction] = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
 
@@ -865,6 +888,10 @@ class MainWindow(QMainWindow):
         self._tray_oled_action = QAction("Turn OLED Off", self)
         self._tray_oled_action.triggered.connect(self._toggle_oled_screen)
         menu.addAction(self._tray_oled_action)
+
+        self._tray_oled_mode_action = QAction("OLED Mode: Auto", self)
+        self._tray_oled_mode_action.triggered.connect(self._cycle_oled_mode)
+        menu.addAction(self._tray_oled_mode_action)
 
         menu.addSeparator()
 
