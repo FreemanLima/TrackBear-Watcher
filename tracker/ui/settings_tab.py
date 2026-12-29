@@ -235,6 +235,19 @@ class SettingsTab(QWidget):
         self.daily_goal_spin.setSingleStep(50)
         self.daily_goal_spin.setSuffix(" words")
 
+        self.brightness_spin = QSpinBox()
+        self.brightness_spin.setRange(10, 100)
+        self.brightness_spin.setSingleStep(10)
+        self.brightness_spin.setSuffix("%")
+        self.brightness_spin.setToolTip("OLED panel brightness (10% dim at night to 100% full).")
+
+        self.idle_clock_spin = QSpinBox()
+        self.idle_clock_spin.setRange(1, 120)
+        self.idle_clock_spin.setSuffix(" minutes")
+        self.idle_clock_spin.setToolTip(
+            "Switch the OLED to a 24-hour clock after this many minutes with no writing."
+        )
+
         self.wifi_enable_cb = QCheckBox("Serve read-only stats over local Wi-Fi (no API key exposed)")
         self.wifi_port_spin = QSpinBox()
         self.wifi_port_spin.setRange(1024, 65535)
@@ -250,6 +263,8 @@ class SettingsTab(QWidget):
         oled_form.addRow("", self.serial_enable_cb)
         oled_form.addRow("COM Port:", port_row)
         oled_form.addRow("Daily goal:", self.daily_goal_spin)
+        oled_form.addRow("Brightness:", self.brightness_spin)
+        oled_form.addRow("Idle clock after:", self.idle_clock_spin)
         oled_form.addRow("", self.wifi_enable_cb)
         oled_form.addRow("Wi-Fi port:", self.wifi_port_spin)
         oled_form.addRow("Endpoint URL:", self.wifi_url_label)
@@ -315,6 +330,8 @@ class SettingsTab(QWidget):
             else:
                 self.serial_port_combo.setCurrentText(cfg.serial_port)
         self.daily_goal_spin.setValue(cfg.daily_word_goal)
+        self.brightness_spin.setValue(cfg.display_brightness)
+        self.idle_clock_spin.setValue(cfg.display_idle_minutes)
         self.wifi_enable_cb.setChecked(cfg.wifi_display_enabled)
         self.wifi_port_spin.setValue(cfg.wifi_display_port)
         self._update_wifi_url_label()
@@ -430,6 +447,8 @@ class SettingsTab(QWidget):
         cfg.serial_enabled = self.serial_enable_cb.isChecked()
         cfg.serial_port = self._selected_port()
         cfg.daily_word_goal = self.daily_goal_spin.value()
+        cfg.display_brightness = self.brightness_spin.value()
+        cfg.display_idle_minutes = self.idle_clock_spin.value()
         cfg.wifi_display_enabled = self.wifi_enable_cb.isChecked()
         cfg.wifi_display_port = self.wifi_port_spin.value()
 

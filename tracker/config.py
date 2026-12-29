@@ -133,6 +133,9 @@ class AppConfig:
     serial_enabled: bool = False
     serial_port: str = ""
     daily_word_goal: int = 500
+    display_screen_on: bool = True
+    display_brightness: int = 75
+    display_idle_minutes: int = 15
     wifi_display_enabled: bool = False
     wifi_display_port: int = 8765
     cached_projects: List[dict] = field(default_factory=list)
@@ -185,6 +188,9 @@ class AppConfig:
         raw_port = data.get("serial_port")
         cfg.serial_port = str(raw_port).strip() if raw_port is not None else ""
         cfg.daily_word_goal = _as_int(data.get("daily_word_goal"), 500, minimum=1)
+        cfg.display_screen_on = bool(data.get("display_screen_on", True))
+        cfg.display_brightness = max(10, min(100, _as_int(data.get("display_brightness"), 75)))
+        cfg.display_idle_minutes = max(1, min(120, _as_int(data.get("display_idle_minutes"), 15)))
         cfg.wifi_display_enabled = bool(data.get("wifi_display_enabled", False))
         cfg.wifi_display_port = max(1024, min(65535, _as_int(data.get("wifi_display_port"), 8765)))
 
@@ -244,6 +250,7 @@ def _empty_state() -> dict:
         "inflight": [],
         "logged_words_by_date": {},
         "known_files": [],
+        "celebrated_date": "",
     }
 
 
@@ -364,6 +371,8 @@ class ConfigStore:
                 out["logged_words_by_date"] = data["logged_words_by_date"]
             if isinstance(data.get("known_files"), list):
                 out["known_files"] = [str(p) for p in data["known_files"]]
+            if isinstance(data.get("celebrated_date"), str):
+                out["celebrated_date"] = data["celebrated_date"]
             return out
         except Exception as exc:
             self._backup_bad_file(self.state_path)

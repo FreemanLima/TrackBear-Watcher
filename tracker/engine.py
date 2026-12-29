@@ -74,6 +74,7 @@ class TrackerEngine:
         self._inflight: List[InflightTally] = []
         self._last_log_ts: Dict[str, float] = {}
         self._last_save_ts: Dict[str, float] = {}
+        self._last_word_activity_ts: float = self.clock()
         self._time_remainder_sec: Dict[str, float] = {}
         self._needs_rebaseline: Set[str] = set()
         self._known_files: Set[str] = set()
@@ -827,6 +828,8 @@ class TrackerEngine:
 
         for measure, delta in deltas.items():
             self._add_pending(norm, tally_date, measure, delta)
+        if deltas.get("word", 0) != 0:
+            self._last_word_activity_ts = now
 
         summary = ", ".join(f"{c:+d} {m}" for m, c in deltas.items())
         self._emit("save", f"Saved {Path(norm).name}: {summary}")
@@ -1189,7 +1192,29 @@ class TrackerEngine:
             return
         by_date = self.state.setdefault("logged_words_by_date", {})
         by_date[tally_date] = int(by_date.get(tally_date, 0)) + int(count)
+        if tally_date == self.today_fn():
+            self._last_word_activity_ts = self.clock()
         self._persist_state()
+
+    def get_display_mode(self) -> str:
+        """Return 'clock' after display_idle_minutes with no word changes, else 'stats'."""
+        idle_sec = max(60, int(self.config.display_idle_minutes) * 60)
+        if (self.clock() - self._last_word_activity_ts) >= idle_sec:
+            return "clock"
+        return "stats"
+
+    def consume_goal_celebration(self) -> bool:
+        """Return True once per day the first time today's total reaches daily_word_goal."""
+        today = self.today_fn()
+        if self.state.get("celebrated_date") == today:
+            return False
+        logged, pending = self.get_today_word_counts()
+        goal = max(1, int(self.config.daily_word_goal))
+        if (logged + pending) >= goal:
+            self.state["celebrated_date"] = today
+            self._persist_state()
+            return True
+        return False
 
     def get_project_title(self, work_id: Optional[int]) -> str:
         if work_id is None:

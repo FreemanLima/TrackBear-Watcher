@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from typing import List, Optional, Tuple
 
 
@@ -34,19 +35,40 @@ def list_serial_ports() -> List[Tuple[str, str]]:
         return []
 
 
+def brightness_pct_to_contrast(pct: int) -> int:
+    """Convert user-friendly 10..100% brightness into SSD1306 contrast (25..255)."""
+    clamped = max(10, min(100, int(pct)))
+    return int(round(clamped * 255 / 100))
+
+
 def build_display_payload(
     *,
     today_words: int,
     pending_words: int,
     daily_goal: int,
     paused: bool,
+    screen_on: bool = True,
+    brightness_pct: int = 75,
+    mode: str = "stats",
+    celebrate: bool = False,
+    now_dt: Optional[datetime] = None,
 ) -> str:
     """Serialize a compact single-line JSON packet for the ESP32-C3 OLED."""
+    dt = now_dt or datetime.now()
+    # Local wall-clock seconds since midnight so the ESP can tick accurately offline
+    local_sec = dt.hour * 3600 + dt.minute * 60 + dt.second
     data = {
         "today": max(0, int(today_words)),
         "pending": int(pending_words),
         "goal": max(1, int(daily_goal)),
         "paused": bool(paused),
+        "screen": bool(screen_on),
+        "bright": brightness_pct_to_contrast(brightness_pct),
+        "mode": "clock" if mode == "clock" else "stats",
+        "time": dt.strftime("%H:%M"),
+        "date": dt.strftime("%d %b"),
+        "sec": local_sec,
+        "celebrate": bool(celebrate),
     }
     return json.dumps(data, separators=(",", ":")) + "\n"
 
@@ -59,7 +81,7 @@ class SerialDisplaySender:
         self._on_log = on_log
         self._ser = None
         self._port: str = ""
-        self._last_payload: str = ""
+        self._last_state_key: str = ""
         self._last_send_ts: float = 0.0
         self._last_retry_ts: float = 0.0
         self._logged_error_port: str = ""
@@ -89,7 +111,7 @@ class SerialDisplaySender:
         try:
             import serial
 
-            # dsrdtr=False / rtscts=False avoids accidentally resetting ESP32-C3 on connect
+            # dtr=False / rts=False avoids accidentally resetting ESP32-C3 on connect
             ser = serial.Serial()
             ser.port = port
             ser.baudrate = self.baudrate
@@ -100,7 +122,7 @@ class SerialDisplaySender:
             ser.open()
             self._ser = ser
             self._port = port
-            self._last_payload = ""
+            self._last_state_key = ""
             if self._logged_error_port == port:
                 self._emit("info", f"USB display connected on {port}.")
                 self._logged_error_port = ""
@@ -122,33 +144,54 @@ class SerialDisplaySender:
         pending_words: int,
         daily_goal: int,
         paused: bool,
+        screen_on: bool = True,
+        brightness_pct: int = 75,
+        mode: str = "stats",
+        celebrate: bool = False,
+        force: bool = False,
         now: Optional[float] = None,
+        now_dt: Optional[datetime] = None,
     ) -> bool:
-        """Send update when values change or every 10s as a keepalive. Never raises."""
+        """Send update on any state/minute change, force, or every 15s keepalive. Never raises."""
         if not enabled or not port:
             if self._ser is not None:
                 self.close()
             return False
 
         ts = now if now is not None else time.time()
-        payload = build_display_payload(
-            today_words=today_words,
-            pending_words=pending_words,
-            daily_goal=daily_goal,
-            paused=paused,
+        dt = now_dt or datetime.now()
+        state_key = (
+            f"{today_words}|{pending_words}|{daily_goal}|{paused}|"
+            f"{screen_on}|{brightness_pct}|{mode}|{celebrate}|{dt.strftime('%H:%M|%d %b')}"
         )
-        if payload == self._last_payload and (ts - self._last_send_ts) < 10.0 and self._ser is not None:
+        if (
+            not force
+            and not celebrate
+            and state_key == self._last_state_key
+            and (ts - self._last_send_ts) < 15.0
+            and self._ser is not None
+        ):
             return False
 
         if not self._ensure_open(port, ts):
             return False
 
+        payload = build_display_payload(
+            today_words=today_words,
+            pending_words=pending_words,
+            daily_goal=daily_goal,
+            paused=paused,
+            screen_on=screen_on,
+            brightness_pct=brightness_pct,
+            mode=mode,
+            celebrate=celebrate,
+            now_dt=dt,
+        )
         try:
             self._ser.write(payload.encode("ascii"))
-            self._last_payload = payload
+            self._last_state_key = state_key
             self._last_send_ts = ts
             return True
         except Exception:
-            # Unplugged or busy -> close and retry quietly in 5s
             self.close()
             return False

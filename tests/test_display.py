@@ -79,6 +79,74 @@ def test_http_stats_exposes_only_four_keys_and_404s_other_paths():
 
 
 def test_serial_payload_format():
-    line = build_display_payload(today_words=420, pending_words=35, daily_goal=500, paused=False)
+    from datetime import datetime
+
+    dt = datetime(2026, 12, 29, 22, 30, 15)
+    line = build_display_payload(
+        today_words=420,
+        pending_words=35,
+        daily_goal=500,
+        paused=False,
+        screen_on=True,
+        brightness_pct=80,
+        mode="clock",
+        celebrate=True,
+        now_dt=dt,
+    )
     assert line.endswith("\n")
-    assert json.loads(line) == {"today": 420, "pending": 35, "goal": 500, "paused": False}
+    data = json.loads(line)
+    assert data == {
+        "today": 420,
+        "pending": 35,
+        "goal": 500,
+        "paused": False,
+        "screen": True,
+        "bright": 204,
+        "mode": "clock",
+        "time": "22:30",
+        "date": "29 Dec",
+        "sec": 22 * 3600 + 30 * 60 + 15,
+        "celebrate": True,
+    }
+
+
+def test_idle_clock_transition_and_once_per_day_goal_celebration(tmp_path: Path):
+    now = [1000.0]
+    day = ["2026-12-29"]
+    store = ConfigStore(directory=tmp_path / "appdata")
+    engine = TrackerEngine(
+        store=store,
+        client_factory=lambda _cfg: FakeClient(),
+        clock=lambda: now[0],
+        today_fn=lambda: day[0],
+    )
+    engine.config.api_token = "tok"
+    engine.config.default_work_id = 1
+    engine.config.daily_word_goal = 5
+    engine.config.display_idle_minutes = 15
+    engine.save_config()
+
+    doc = tmp_path / "ch1.tex"
+    doc.write_text("Start.", encoding="utf-8")
+    engine.set_file_tracked(str(doc), True, baseline_now=True)
+
+    # Active right after startup
+    assert engine.get_display_mode() == "stats"
+    assert engine.consume_goal_celebration() is False
+
+    # 15 minutes pass with no writing -> switches to clock mode
+    now[0] = 1000.0 + 15 * 60
+    assert engine.get_display_mode() == "clock"
+
+    # Writing 5 words wakes back to stats mode and triggers celebration ONCE today
+    doc.write_text("Start one two three four five.", encoding="utf-8")
+    engine.handle_file_saved(str(doc))
+    assert engine.get_display_mode() == "stats"
+    assert engine.consume_goal_celebration() is True
+    assert engine.consume_goal_celebration() is False
+
+    # Next day resets celebration eligibility
+    day[0] = "2026-12-30"
+    engine.record_logged_words("2026-12-30", 5)
+    assert engine.consume_goal_celebration() is True
+

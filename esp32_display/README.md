@@ -3,8 +3,9 @@
 A tiny USB- or Wi-Fi-powered desk companion for **TrackBear Watcher** that displays:
 - **Today's total words** (automatic + Quick Log + pending)
 - **Pending unsent delta** (`+35`) or **`PAUSE`**
-- A crisp **daily goal progress bar**
-- **1-hour OLED auto-sleep** (true hardware `poweroff()`, wakes instantly on the next word change to prevent burn-in!)
+- A crisp **daily goal progress bar** + **100% goal celebration** (~3s invert flash once per day + checkmark)
+- **24-hour idle clock** (`HH:MM` + date/words) after 15 minutes of no writing (configurable), with gentle 1–2px anti-burn-in pixel shift every minute
+- **Manual OLED On/Off** button right in TrackBear Watcher's top bar and tray menu (if turned off, stays off even when the PC shuts down/disconnects!)
 
 No API keys or file names are ever sent to or stored on the ESP32-C3.
 
@@ -61,9 +62,10 @@ If your main router is far from your desk (weak signal, e.g. `rssi < -82 dBm` on
 4. In **TrackBear Watcher → Settings → Desk Display**:
    - Check **Send today's words & goal over USB Serial**.
    - Pick the ESP32-C3's **COM Port** (click **Refresh** if needed).
-   - Set your **Daily goal** and click **Save Settings**.
+   - Set your **Daily goal**, **Brightness (%)**, and **Idle clock after (minutes)**, then click **Save Settings**.
+5. Use the **OLED: On/Off** button in the top bar (or tray right-click menu) anytime to toggle the display!
 
-*(Includes 1-hour OLED burn-in sleep automatically!)*
+*(When your PC shuts down or TrackBear Watcher quits: if the screen was ON, it keeps ticking the 24h clock offline using the ESP's internal timer; if you turned the screen OFF, it stays dark until the PC returns!)*
 
 ---
 

@@ -175,6 +175,7 @@ class MainWindow(QMainWindow):
             self.append_log("warn", self.engine.store.load_warning)
         if self.engine.paused:
             self._sync_paused_ui()
+        self._sync_oled_ui()
         self._sync_http_display()
         self.append_log("info", "TrackBear Watcher ready. Add a folder and check files to start tracking.")
 
@@ -229,6 +230,9 @@ class MainWindow(QMainWindow):
         self.help_btn = QPushButton("? Tips")
         self.help_btn.setToolTip("Show or hide the inline setup tips on each tab")
         self.help_btn.clicked.connect(self._show_all_tips)
+        self.oled_btn = QPushButton("OLED: On")
+        self.oled_btn.setToolTip("Turn the ESP32-C3 OLED screen on or off")
+        self.oled_btn.clicked.connect(self._toggle_oled_screen)
         self.quick_log_btn = QPushButton("+ Quick Log")
         self.quick_log_btn.clicked.connect(self._open_quick_log)
         self.pause_btn = QPushButton("Pause")
@@ -238,6 +242,7 @@ class MainWindow(QMainWindow):
         self.flush_btn.clicked.connect(self._manual_flush)
 
         sc_layout.addWidget(self.help_btn)
+        sc_layout.addWidget(self.oled_btn)
         sc_layout.addWidget(self.quick_log_btn)
         sc_layout.addWidget(self.pause_btn)
         sc_layout.addWidget(self.flush_btn)
@@ -434,9 +439,10 @@ class MainWindow(QMainWindow):
         self._push_serial_display()
         self.rebuild_tree()
 
-    def _push_serial_display(self) -> None:
+    def _push_serial_display(self, *, force: bool = False) -> None:
         cfg = self.engine.config
         logged_today, pending_today = self.engine.get_today_word_counts()
+        celebrate = self.engine.consume_goal_celebration() if cfg.serial_enabled else False
         self._serial_display.send(
             enabled=cfg.serial_enabled,
             port=cfg.serial_port,
@@ -444,7 +450,30 @@ class MainWindow(QMainWindow):
             pending_words=pending_today,
             daily_goal=cfg.daily_word_goal,
             paused=self.engine.paused,
+            screen_on=cfg.display_screen_on,
+            brightness_pct=cfg.display_brightness,
+            mode=self.engine.get_display_mode(),
+            celebrate=celebrate,
+            force=force,
         )
+
+    def _sync_oled_ui(self) -> None:
+        cfg = self.engine.config
+        show = bool(cfg.serial_enabled)
+        is_on = bool(cfg.display_screen_on)
+        self.oled_btn.setVisible(show)
+        self.oled_btn.setText("OLED: On" if is_on else "OLED: Off")
+        if self._tray_oled_action is not None:
+            self._tray_oled_action.setVisible(show)
+            self._tray_oled_action.setText("Turn OLED Off" if is_on else "Turn OLED On")
+
+    def _toggle_oled_screen(self) -> None:
+        cfg = self.engine.config
+        cfg.display_screen_on = not cfg.display_screen_on
+        self.engine.save_config()
+        self._sync_oled_ui()
+        self._push_serial_display(force=True)
+        self.append_log("info", f"OLED screen turned {'ON' if cfg.display_screen_on else 'OFF'}.")
 
     def _prompt_newly_discovered(self) -> None:
         if not self.engine.newly_discovered:
@@ -515,7 +544,8 @@ class MainWindow(QMainWindow):
 
     def _open_quick_log(self) -> None:
         dlg = QuickLogDialog(self.engine, self)
-        dlg.exec()
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._push_serial_display(force=True)
 
     def _get_display_stats(self) -> dict:
         logged_today, pending_today = self.engine.get_today_word_counts()
@@ -538,7 +568,9 @@ class MainWindow(QMainWindow):
         self._refresh_inspector_projects()
         self.rebuild_tree()
         self._refresh_status_bar()
+        self._sync_oled_ui()
         self._sync_http_display()
+        self._push_serial_display(force=True)
 
     def _refresh_status_bar(self) -> None:
         totals, rem = self.engine.get_pending_summary()
@@ -807,6 +839,7 @@ class MainWindow(QMainWindow):
     def _setup_tray(self) -> None:
         self._tray: Optional[QSystemTrayIcon] = None
         self._tray_pause_action: Optional[QAction] = None
+        self._tray_oled_action: Optional[QAction] = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
 
@@ -828,6 +861,10 @@ class MainWindow(QMainWindow):
         self._tray_pause_action = QAction("Pause Tracking", self)
         self._tray_pause_action.triggered.connect(self._toggle_pause)
         menu.addAction(self._tray_pause_action)
+
+        self._tray_oled_action = QAction("Turn OLED Off", self)
+        self._tray_oled_action.triggered.connect(self._toggle_oled_screen)
+        menu.addAction(self._tray_oled_action)
 
         menu.addSeparator()
 

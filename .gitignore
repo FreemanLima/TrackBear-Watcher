@@ -15,6 +15,7 @@ dist/
 config.json
 state.json
 esp32_display/micropython/main*.py
+esp32_display/micropython/wifi_old_stable.py
 !esp32_display/micropython/main_usb.py
 !esp32_display/micropython/main_wifi.example.py
 
